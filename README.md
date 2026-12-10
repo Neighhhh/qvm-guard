@@ -50,6 +50,19 @@ The clean reference is in [`examples/mixed-criticality-fixed/`](examples/mixed-c
 
 ![QVM Guard clean report](docs/report-fixed.png)
 
+## Why not just `qvm`?
+
+`qvm` validates a configuration when the VM starts. That is necessary, but it is late: the failure happens on the target, after deployment, and some dangerous configurations are perfectly legal.
+
+QVM Guard catches the design-time cases `qvm` cannot reason about:
+
+- **risky-but-legal pinning** — two vCPUs on one pCPU with different priorities; `qvm` accepts the config, the guest may later miss deadlines.
+- **cross-VM budget conflicts** — total guest RAM above host memory, or one host device claimed by two VMs.
+- **ordering mistakes** — `load` before `ram`, or `system` not first.
+- **regressions in CI** — compare a config change against the host manifest before it ships.
+
+QVM Guard is not a runtime validator and does not replace `qvm`. It is the pre-flight check that makes the `qvm` boot more likely to succeed and the resulting system more likely to meet its deadlines.
+
 ## Commands
 
 ```bash
