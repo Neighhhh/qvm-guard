@@ -109,6 +109,7 @@ qvm-guard lint <config-dir-or-files> --host host.json [--root image-root]
 qvm-guard lint ... --format json
 qvm-guard report ... --html report.html
 qvm-guard fix ... --out fixed/
+qvm-guard host --out host.json
 qvm-guard demo
 ```
 

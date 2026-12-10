@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -43,6 +44,23 @@ def _synthetic_host() -> Host:
         devices={},
         synthetic=True,
     )
+
+
+def write_host_manifest(path: Path) -> Host:
+    """Generate a starter host manifest from the local machine."""
+    host = _synthetic_host()
+    host.name = platform.node() or "local-host"
+    host.synthetic = False
+
+    payload = {
+        "host": host.name,
+        "pcpus": host.pcpus,
+        "memory_bytes": host.memory_bytes,
+        "clusters": host.clusters,
+        "devices": host.devices,
+    }
+    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    return host
 
 
 def load_host(path: Path | None) -> Host:

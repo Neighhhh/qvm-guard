@@ -1,0 +1,52 @@
+# QVM Guard FAQ
+
+## Is QVM Guard a replacement for `qvm`?
+
+No. `qvm` is the runtime that creates and runs the VM. QVM Guard is a static pre-flight analyzer. It catches design-time resource conflicts and risky-but-legal configurations before deployment. The ideal workflow is `qvm-guard lint` in CI, then `qvm` on the target.
+
+## Does it need a QNX installation?
+
+No. QVM Guard is a host-side Python tool. It parses the QNX Hypervisor 8.0 `.qvmconf` syntax and encodes the rules from the QNX documentation. A QNX installation is only needed for the optional `qvm` dry-run evidence, which is documented in `qnx/README.md`.
+
+## Is this just a config syntax linter?
+
+No. Syntax is the easy part. QVM Guard builds a host + VM resource model: pCPUs and clusters, vCPU pinning and priorities, guest memory, vdev MMIO/IRQ assignment, and host-device ownership. The valuable rules are the cross-resource ones, such as multiple vCPUs on one pCPU and one host device claimed by two VMs.
+
+## How is it different from the other QNX tools?
+
+- `qvm` validates at boot, on the target.
+- QNX System Profiler and `tracelogger` analyze runtime traces.
+- QNX Software Center manifests handle installation/file inventory.
+- QVM Guard models the hypervisor configuration before boot and catches cross-VM resource conflicts.
+
+It is complementary: use it before `qvm` and alongside trace analysis after boot.
+
+## Does it cover every QNX option and vdev?
+
+No, and it says so. Unknown vdev types are reported as `QVM015` info; the parser preserves unknown tokens instead of dropping them. The current rules cover the high-risk core: CPU pinning, memory, PCI/host devices, MMIO, interrupts, and ordering. The rule set is extensible.
+
+## Does it work with QNX Hypervisor for Safety?
+
+The `.qvmconf` syntax is shared. The design-time rules apply to both. Safety certification still requires the vendor's safety process and runtime evidence; QVM Guard does not certify anything.
+
+## Is the demo a real bootable system?
+
+No. `examples/mixed-criticality/` is a synthetic but realistic configuration, and `host.json` is a synthetic 8-pCPU/16 GiB host. The `vm/images/*` files in the fixed example are empty placeholders used to exercise the `load` path check. The configuration syntax and rules are real and tied to QNX documentation.
+
+## Can I use it in CI?
+
+Yes:
+
+```bash
+qvm-guard lint configs/ --host host.json --format json > qvm-guard.json
+```
+
+Exit codes: `0` clean/info, `1` warnings, `2` errors/critical. The repository includes a GitHub Actions workflow that runs the tests, the demo, and a lint of QNX's documented example.
+
+## Why Python?
+
+Zero runtime dependencies, runs on Linux/macOS/Windows, and is easy for judges to run. The tool is not on the target; it is a host-side developer tool. The QNX-specific value is in the model and rules, not the implementation language.
+
+## Does it use AI?
+
+The implementation was accelerated with coding agents, but the tool itself is deterministic and offline. The QNX-specific rules were checked against the QNX Hypervisor 8.0 documentation and covered by tests, including QNX's own documented configuration example.

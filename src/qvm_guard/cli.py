@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import __version__
 from .fixer import write_fixed
-from .host import load_host
+from .host import load_host, write_host_manifest
 from .model import build_system
 from .report import render_json, render_text, write_report
 from .rules import exit_code, lint, summarize
@@ -99,6 +99,14 @@ def _find_examples() -> Path:
     raise FileNotFoundError("examples/mixed-criticality not found; run from the repo root")
 
 
+def _cmd_host(args) -> int:
+    host = write_host_manifest(Path(args.out))
+    print(f"Wrote host manifest: {args.out}")
+    print(f"Host: {host.name} | {host.pcpus} pCPUs | {host.memory_bytes} bytes RAM")
+    print("Review the clusters and add pass-through devices before linting real configs.")
+    return 0
+
+
 def _cmd_demo(args) -> int:
     examples = _find_examples()
     host_path = examples / "host.json"
@@ -156,6 +164,10 @@ def build_parser() -> argparse.ArgumentParser:
     fix_parser.add_argument("--root", help="root directory for guest image checks")
     fix_parser.add_argument("--out", default="qvm-guard-fixed", help="output directory")
     fix_parser.set_defaults(func=_cmd_fix)
+
+    host_parser = subparsers.add_parser("host", help="generate a starter host manifest")
+    host_parser.add_argument("--out", default="host.json", help="output JSON path")
+    host_parser.set_defaults(func=_cmd_host)
 
     demo_parser = subparsers.add_parser("demo", help="run the mixed-criticality demo")
     demo_parser.add_argument("--out", default="qvm-guard-demo", help="output directory")

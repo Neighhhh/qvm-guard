@@ -66,6 +66,9 @@ QVM Guard is not a runtime validator and does not replace `qvm`. It is the pre-f
 ## Commands
 
 ```bash
+# Generate a starter host manifest from the local machine
+qvm-guard host --out host.json
+
 # Validate one file or a directory of .qvmconf files
 qvm-guard lint examples/mixed-criticality \
   --host examples/mixed-criticality/host.json \
@@ -109,7 +112,7 @@ Exit codes: `0` clean/info, `1` warnings, `2` errors/critical. `--host` is optio
 | QVM020 | error | duplicate `name` option in one vdev |
 | QVM021 | error | parser error |
 
-The full rationale and doc mapping are in [`docs/evidence.md`](docs/evidence.md) and [`docs/design.md`](docs/design.md).
+The full rationale and doc mapping are in [`docs/evidence.md`](docs/evidence.md) and [`docs/design.md`](docs/design.md). Common questions are answered in [`docs/faq.md`](docs/faq.md).
 
 ## How it works
 
