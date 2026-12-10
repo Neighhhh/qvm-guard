@@ -139,7 +139,7 @@ If you have a QNX Hypervisor host, `qnx/validate-with-qvm.sh` appends `dryrun` t
 
 ## Codelab
 
-[`codelab/README.md`](codelab/README.md) walks through catching the mixed-criticality bug in about 10 minutes.
+[`codelab/README.md`](codelab/README.md) walks through catching the mixed-criticality bug in about 10 minutes. A [Google Colab notebook](codelab/QVM_Guard_Colab.ipynb) is included for a zero-install run.
 
 ## Tests
 
