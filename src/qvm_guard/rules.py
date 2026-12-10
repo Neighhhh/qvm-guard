@@ -324,6 +324,13 @@ def rule_hostdev_conflicts(system: HypervisorSystem) -> list[Finding]:
     return findings
 
 
+def _loc_label(loc: tuple[int, int]) -> str:
+    start, length = loc
+    if length == 0:
+        return f"{start:#x}"
+    return f"{start:#x}-{start + length - 1:#x}"
+
+
 def rule_mmio_overlap(system: HypervisorSystem) -> list[Finding]:
     findings: list[Finding] = []
     for vm in system.vms:
@@ -334,13 +341,19 @@ def rule_mmio_overlap(system: HypervisorSystem) -> list[Finding]:
         for (prev_vdev, prev_loc), (curr_vdev, curr_loc) in zip(regions, regions[1:]):
             prev_start, prev_length = prev_loc
             curr_start, curr_length = curr_loc
-            if curr_start < prev_start + prev_length:
+            if prev_length == 0:
+                overlap = prev_start == curr_start
+            elif curr_length == 0:
+                overlap = curr_start < prev_start + prev_length
+            else:
+                overlap = curr_start < prev_start + prev_length
+            if overlap:
                 findings.append(
                     Finding(
                         "QVM011",
                         "error",
-                        f"{vm.name}: vdev {curr_vdev.display_name} loc {curr_start:#x} overlaps "
-                        f"{prev_vdev.display_name} loc {prev_start:#x}.",
+                        f"{vm.name}: vdev {curr_vdev.display_name} loc {_loc_label(curr_loc)} overlaps "
+                        f"{prev_vdev.display_name} loc {_loc_label(prev_loc)}.",
                         file=str(curr_vdev.source),
                         line=curr_vdev.line,
                         vm=vm.name,

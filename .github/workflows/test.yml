@@ -16,3 +16,5 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Demo
         run: PYTHONPATH=src python -m qvm_guard demo --out demo-out
+      - name: Lint documented QNX example
+        run: PYTHONPATH=src python -m qvm_guard lint examples/qnx-docs/qnx8-x86_64-guest.qvmconf

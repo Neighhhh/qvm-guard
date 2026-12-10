@@ -200,7 +200,8 @@ def _parse_loc(raw: str | None) -> tuple[tuple[int, int] | None, str | None]:
                 return None, raw
             return (start, length), raw
         address = parse_int(raw)
-        return (address, 0x1000), raw
+        # A bare loc is a point address; the device-specific window is unknown.
+        return (address, 0), raw
     except ValueError:
         return None, raw
 

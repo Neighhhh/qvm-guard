@@ -126,6 +126,8 @@ QVM Guard is a host-side tool that reads QNX Hypervisor 8.0 configuration syntax
 - [VM configuration file example](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/config/qvm_file.html)
 - [`qvm-check`](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/utils/qvm-check.html)
 
+QNX's own documented VM configuration example is included as a compatibility fixture in [`examples/qnx-docs/`](examples/qnx-docs/). QVM Guard parses it and produces no critical, error, or warning findings.
+
 If you have a QNX Hypervisor host, `qnx/validate-with-qvm.sh` appends `dryrun` to a config and runs `qvm` to validate it. See [`qnx/README.md`](qnx/README.md).
 
 ## Codelab

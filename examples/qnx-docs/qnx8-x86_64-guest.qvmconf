@@ -1,0 +1,45 @@
+# QNX Hypervisor 8.0 documentation example
+#
+# Copied from the QNX Hypervisor 8.0 User's Guide, "VM configuration file
+# example":
+# https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/config/qvm_file.html
+#
+# QVM Guard uses this file as a compatibility fixture: it must parse and lint
+# cleanly, without the tool inventing findings for QNX's own documented syntax.
+
+system qnx8-x86_64-guest
+
+ram 0xa0000
+rom 0xc0000,0x40000
+ram 1024M
+
+# Specify "cpu" for each vCPU you want to assign to your guest
+cpu
+cpu
+load /vm/images/qnx8-x86_64-guest.ifs
+
+vdev ioapic
+        loc 0xf8000000
+        intr apic
+        name myioapic
+vdev ser8250
+        intr myioapic:4
+vdev timer8254
+        intr myioapic:0
+# An example network device that connects to a peer named vp0 in the host.
+# This peer is found at /dev/vdevpeers/vp0.
+vdev virtio-net
+        name ptp
+        peer /dev/vdevpeers/vp0
+# An example block device. This file has to be created somewhere;
+# in this case, it's created in the IFS with dd.
+vdev virtio-blk
+        hostdev /dev/qvmdisk0
+# 8259s are here for legacy systems only. They take only the 'loc' option.
+vdev 8259
+        loc 0x20
+vdev 8259
+        loc 0xa0
+vdev hpet
+        loc 0xf8008000
+        intr myioapic:2

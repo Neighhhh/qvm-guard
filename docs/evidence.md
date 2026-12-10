@@ -66,6 +66,12 @@ The following optional evidence requires a QNX Hypervisor host:
 
 `qnx/validate-with-qvm.sh` is provided for that step. If no hypervisor-capable host is available, the tool remains a valid host-side analyzer; the static rules are the deliverable.
 
+## Compatibility fixture
+
+QNX's documented VM configuration example is copied verbatim into `examples/qnx-docs/qnx8-x86_64-guest.qvmconf`. The test suite asserts that QVM Guard parses it, sees two vCPUs and eight vdevs (including two `8259` instances), and produces no critical, error, or warning findings.
+
+This is the guard against a linter that only understands its own synthetic config.
+
 ## Demo evidence
 
 `examples/mixed-criticality/` contains three realistic `.qvmconf` files and a synthetic host manifest:

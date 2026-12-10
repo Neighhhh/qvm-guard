@@ -201,7 +201,7 @@ def parse_text(text: str, path: Path) -> ParsedFile:
                     starts_directive = False
                 elif current.option == "pass" and not current.args:
                     starts_directive = False
-                elif current.option == "cpu" and not current.args and value not in CPU_OPTIONS:
+                elif current.option == "cpu" and not current.args and value not in KNOWN_OPTIONS:
                     starts_directive = False
                 elif current.option == "system" and not current.args:
                     starts_directive = False
