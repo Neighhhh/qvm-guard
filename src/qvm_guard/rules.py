@@ -1,0 +1,610 @@
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass
+from pathlib import Path
+
+from .model import HypervisorSystem, VCPU, VDev, VM
+from .util import format_bytes, sort_key, unique_preserve_order
+
+KNOWN_VDEV_TYPES = {
+    "8259",
+    "apic",
+    "gic",
+    "hpet",
+    "ioapic",
+    "mc146818",
+    "pckeyboard",
+    "pl011",
+    "ser8250",
+    "shmem",
+    "timer8254",
+    "virtio-blk",
+    "virtio-console",
+    "virtio-gpu",
+    "virtio-input",
+    "virtio-net",
+    "virtio-rng",
+    "virtio-scsi",
+    "virtio-serial",
+    "virtio-sound",
+}
+
+
+@dataclass
+class Finding:
+    rule_id: str
+    severity: str
+    message: str
+    file: str | None = None
+    line: int | None = None
+    vm: str | None = None
+    fix: str | None = None
+
+    def to_dict(self) -> dict:
+        return {
+            "rule_id": self.rule_id,
+            "severity": self.severity,
+            "message": self.message,
+            "file": self.file,
+            "line": self.line,
+            "vm": self.vm,
+            "fix": self.fix,
+        }
+
+
+def _finding(
+    rule_id: str,
+    severity: str,
+    message: str,
+    vm: VM | None = None,
+    directive: object | None = None,
+    file: Path | None = None,
+    line: int | None = None,
+    fix: str | None = None,
+) -> Finding:
+    return Finding(
+        rule_id=rule_id,
+        severity=severity,
+        message=message,
+        file=str(file) if file else (str(vm.source) if vm else None),
+        line=line if line is not None else getattr(directive, "line", None),
+        vm=vm.name if vm else None,
+        fix=fix,
+    )
+
+
+def _vcpu_description(vm: VM, vcpu: VCPU) -> str:
+    priority = vcpu.priority if vcpu.priority is not None else "default"
+    return f"{vm.name}/{vcpu.label()} (prio {priority})"
+
+
+def rule_system_present(system: HypervisorSystem) -> list[Finding]:
+    findings: list[Finding] = []
+    for vm in system.vms:
+        if not vm.has_system:
+            findings.append(
+                _finding(
+                    "QVM001",
+                    "error",
+                    f"{vm.name}: no 'system' entry; qvm requires the VM name as the first entry.",
+                    vm=vm,
+                    fix="Add 'system <name>' as the first line.",
+                )
+            )
+        elif not vm.system_first:
+            findings.append(
+                _finding(
+                    "QVM001",
+                    "error",
+                    f"{vm.name}: 'system' is not the first entry. qvm requires it first.",
+                    vm=vm,
+                    fix="Move the 'system' entry to the top of the file.",
+                )
+            )
+    return findings
+
+
+def rule_memory_before_load(system: HypervisorSystem) -> list[Finding]:
+    findings: list[Finding] = []
+    for vm in system.vms:
+        memory_index = None
+        load_index = None
+        for index, directive in enumerate(vm.directives):
+            if directive.option in {"ram", "rom", "reserve"} and memory_index is None:
+                memory_index = index
+            if directive.option in {"load", "initrd"} and load_index is None:
+                load_index = index
+        if memory_index is not None and load_index is not None and load_index < memory_index:
+            findings.append(
+                _finding(
+                    "QVM002",
+                    "error",
+                    f"{vm.name}: 'load' appears before any RAM/ROM allocation; qvm has nowhere to load the image.",
+                    vm=vm,
+                    fix="Move the ram/rom entries above the load entry.",
+                )
+            )
+    return findings
+
+
+def rule_vcpu_overcommit(system: HypervisorSystem) -> list[Finding]:
+    total = sum(len(vm.vcpus) for vm in system.vms)
+    if total > system.host.pcpus:
+        return [
+            Finding(
+                "QVM003",
+                "warning",
+                f"{total} vCPUs are configured for {system.host.pcpus} host pCPUs; "
+                "the host scheduler will have to preempt vCPU threads.",
+                fix="Reduce vCPU counts or add host CPUs.",
+            )
+        ]
+    return []
+
+
+def rule_vcpu_pinning(system: HypervisorSystem) -> list[Finding]:
+    findings: list[Finding] = []
+    pcpu_map: dict[int, list[tuple[VM, VCPU]]] = defaultdict(list)
+
+    for vm in system.vms:
+        for vcpu in vm.vcpus:
+            if not vcpu.pinned():
+                continue
+            for pcpu in vcpu.pcpus(system.host):
+                if 0 <= pcpu < system.host.pcpus:
+                    pcpu_map[pcpu].append((vm, vcpu))
+
+    for pcpu in sorted(pcpu_map):
+        entries = sorted(
+            pcpu_map[pcpu], key=lambda item: (item[1].priority or 0), reverse=True
+        )
+        if len(entries) < 2:
+            continue
+
+        priorities = {vcpu.priority for _, vcpu in entries}
+        vm_names = {vm.name for vm, _ in entries}
+        severity = "critical" if len(priorities) > 1 or len(vm_names) > 1 else "warning"
+        description = ", ".join(_vcpu_description(vm, vcpu) for vm, vcpu in entries)
+        findings.append(
+            Finding(
+                "QVM004",
+                severity,
+                f"pCPU {pcpu} is shared by {description}. "
+                "Multiple vCPUs on one pCPU can cause timeouts, spin loops, or a vCPU that never runs; "
+                "different priorities make it worse.",
+                file=str(entries[0][0].source),
+                line=entries[0][1].line,
+                vm=", ".join(sorted(vm_names)),
+                fix=f"Pin one or more of these vCPUs to a free pCPU (pCPU {pcpu} is oversubscribed).",
+            )
+        )
+    return findings
+
+
+def rule_cluster_validity(system: HypervisorSystem) -> list[Finding]:
+    findings: list[Finding] = []
+    for vm in system.vms:
+        for vcpu in vm.vcpus:
+            for cluster in vcpu.clusters:
+                if system.host.cluster_pcpus(cluster) is None:
+                    findings.append(
+                        _finding(
+                            "QVM005",
+                            "error",
+                            f"{vm.name}/{vcpu.label()}: cluster {cluster!r} is not defined in the host manifest.",
+                            vm=vm,
+                            line=vcpu.line,
+                            fix="Use a cluster defined in host.json or add the cluster to the manifest.",
+                        )
+                    )
+            if vcpu.runmask is not None:
+                for pcpu in vcpu.runmask:
+                    if pcpu < 0 or pcpu >= system.host.pcpus:
+                        findings.append(
+                            _finding(
+                                "QVM005",
+                                "error",
+                                f"{vm.name}/{vcpu.label()}: runmask pCPU {pcpu} is outside 0..{system.host.pcpus - 1}.",
+                                vm=vm,
+                                line=vcpu.line,
+                                fix="Use a pCPU number that exists on the host.",
+                            )
+                        )
+    return findings
+
+
+def rule_sched_priority(system: HypervisorSystem) -> list[Finding]:
+    findings: list[Finding] = []
+    for vm in system.vms:
+        for vcpu in vm.vcpus:
+            if vcpu.sched_raw is None:
+                continue
+            if vcpu.priority is None or not 1 <= vcpu.priority <= 255:
+                findings.append(
+                    _finding(
+                        "QVM006",
+                        "error",
+                        f"{vm.name}/{vcpu.label()}: invalid scheduling priority {vcpu.sched_raw!r}; expected 1..255.",
+                        vm=vm,
+                        line=vcpu.line,
+                        fix="Use a QNX thread priority between 1 and 255.",
+                    )
+                )
+    return findings
+
+
+def rule_memory_overlap(system: HypervisorSystem) -> list[Finding]:
+    findings: list[Finding] = []
+    for vm in system.vms:
+        regions = sorted(
+            [region for region in vm.memory if region.kind in {"ram", "rom", "reserve"}],
+            key=lambda region: (region.resolved_start or 0, region.length),
+        )
+        for previous, current in zip(regions, regions[1:]):
+            if previous.resolved_start is None or current.resolved_start is None:
+                continue
+            if current.resolved_start < previous.end:
+                findings.append(
+                    Finding(
+                        "QVM007",
+                        "error",
+                        f"{vm.name}: {current.kind} {current.range_label()} overlaps "
+                        f"{previous.kind} {previous.range_label()}.",
+                        file=str(current.source),
+                        line=current.line,
+                        vm=vm.name,
+                        fix="Move one of the regions so the guest-physical ranges do not overlap.",
+                    )
+                )
+    return findings
+
+
+def rule_memory_budget(system: HypervisorSystem) -> list[Finding]:
+    total = sum(vm.ram_bytes for vm in system.vms)
+    if total > system.host.memory_bytes:
+        return [
+            Finding(
+                "QVM008",
+                "error",
+                f"Guest RAM totals {format_bytes(total)}, but the host has only "
+                f"{format_bytes(system.host.memory_bytes)}. qvm cannot allocate the guests.",
+                fix="Reduce guest RAM or increase host memory.",
+            )
+        ]
+    return []
+
+
+def rule_hostdev_conflicts(system: HypervisorSystem) -> list[Finding]:
+    findings: list[Finding] = []
+    claims: dict[str, list[tuple[VM, str]]] = defaultdict(list)
+
+    for vm in system.vms:
+        for vdev in vm.vdevs:
+            if vdev.hostdev:
+                claims[vdev.hostdev].append((vm, vdev.display_name))
+        for passthrough in vm.passthrough:
+            if passthrough.hostdev:
+                claims[passthrough.hostdev].append((vm, passthrough.name or passthrough.type))
+
+    for hostdev, owners in sorted(claims.items()):
+        by_vm: dict[str, list[str]] = defaultdict(list)
+        for vm, label in owners:
+            by_vm[vm.name].append(label)
+
+        if len(by_vm) > 1:
+            description = ", ".join(
+                f"{vm_name} ({', '.join(labels)})" for vm_name, labels in sorted(by_vm.items())
+            )
+            findings.append(
+                Finding(
+                    "QVM009",
+                    "critical",
+                    f"Host device {hostdev} is claimed by multiple VMs: {description}. "
+                    "A host device can only be owned by one VM at a time.",
+                    file=str(next(vm.source for vm, _ in owners)),
+                    line=next((vdev.line for vm in system.vms for vdev in vm.vdevs if vdev.hostdev == hostdev), None),
+                    vm=", ".join(sorted(by_vm)),
+                    fix="Assign the device to one VM and give the other a different host device.",
+                )
+            )
+        else:
+            labels = by_vm[next(iter(by_vm))]
+            if len(labels) > 1:
+                findings.append(
+                    Finding(
+                        "QVM010",
+                        "warning",
+                        f"Host device {hostdev} is used more than once inside {next(iter(by_vm))}.",
+                        file=str(next(vm.source for vm, _ in owners)),
+                        vm=next(iter(by_vm)),
+                        fix="Use a separate host device for each vdev.",
+                    )
+                )
+    return findings
+
+
+def rule_mmio_overlap(system: HypervisorSystem) -> list[Finding]:
+    findings: list[Finding] = []
+    for vm in system.vms:
+        regions = sorted(
+            [(vdev, vdev.loc) for vdev in vm.vdevs if vdev.loc is not None],
+            key=lambda item: item[1][0],
+        )
+        for (prev_vdev, prev_loc), (curr_vdev, curr_loc) in zip(regions, regions[1:]):
+            prev_start, prev_length = prev_loc
+            curr_start, curr_length = curr_loc
+            if curr_start < prev_start + prev_length:
+                findings.append(
+                    Finding(
+                        "QVM011",
+                        "error",
+                        f"{vm.name}: vdev {curr_vdev.display_name} loc {curr_start:#x} overlaps "
+                        f"{prev_vdev.display_name} loc {prev_start:#x}.",
+                        file=str(curr_vdev.source),
+                        line=curr_vdev.line,
+                        vm=vm.name,
+                        fix="Move one vdev to a free MMIO address.",
+                    )
+                )
+    return findings
+
+
+def rule_interrupt_reference(system: HypervisorSystem) -> list[Finding]:
+    findings: list[Finding] = []
+    for vm in system.vms:
+        known_controllers = {vdev.type for vdev in vm.vdevs}
+        known_controllers.update(vdev.name for vdev in vm.vdevs if vdev.name)
+
+        for vdev in vm.vdevs:
+            controller = vdev.intr_controller
+            if not controller or controller in {"apic", "gic"}:
+                continue
+            if controller not in known_controllers:
+                findings.append(
+                    Finding(
+                        "QVM012",
+                        "error",
+                        f"{vm.name}: vdev {vdev.display_name} interrupt {vdev.intr!r} references "
+                        f"unknown controller {controller!r}.",
+                        file=str(vdev.source),
+                        line=vdev.line,
+                        vm=vm.name,
+                        fix="Define the interrupt controller vdev or use apic/gic.",
+                    )
+                )
+    return findings
+
+
+def rule_missing_images(system: HypervisorSystem) -> list[Finding]:
+    if system.root is None:
+        return []
+    findings: list[Finding] = []
+    root = system.root
+    for vm in system.vms:
+        for path_text, source, line in vm.loads:
+            if path_text.startswith("/"):
+                candidate = root / path_text.lstrip("/")
+            else:
+                candidate = root / path_text
+            if not candidate.exists():
+                findings.append(
+                    Finding(
+                        "QVM013",
+                        "warning",
+                        f"{vm.name}: guest image {path_text!r} does not exist under {root}.",
+                        file=str(source),
+                        line=line,
+                        vm=vm.name,
+                        fix="Point load at an existing image or stage the image before boot.",
+                    )
+                )
+    return findings
+
+
+def rule_duplicate_vdev_names(system: HypervisorSystem) -> list[Finding]:
+    findings: list[Finding] = []
+    for vm in system.vms:
+        counts: dict[str, int] = defaultdict(int)
+        for vdev in vm.vdevs:
+            if vdev.name:
+                counts[vdev.name] += 1
+        for name, count in sorted(counts.items()):
+            if count > 1:
+                findings.append(
+                    Finding(
+                        "QVM014",
+                        "warning",
+                        f"{vm.name}: vdev name {name!r} is used {count} times.",
+                        file=str(vm.source),
+                        vm=vm.name,
+                        fix="Give each vdev a unique name.",
+                    )
+                )
+    return findings
+
+
+def rule_unknown_vdev_type(system: HypervisorSystem) -> list[Finding]:
+    findings: list[Finding] = []
+    for vm in system.vms:
+        for vdev in vm.vdevs:
+            if vdev.type not in KNOWN_VDEV_TYPES:
+                findings.append(
+                    Finding(
+                        "QVM015",
+                        "info",
+                        f"{vm.name}: vdev type {vdev.type!r} is not in the built-in type list; "
+                        "syntax is preserved but type-specific checks are skipped.",
+                        file=str(vdev.source),
+                        line=vdev.line,
+                        vm=vm.name,
+                    )
+                )
+    return findings
+
+
+def rule_default_cpu(system: HypervisorSystem) -> list[Finding]:
+    findings: list[Finding] = []
+    for vm in system.vms:
+        if vm.default_cpu:
+            findings.append(
+                Finding(
+                    "QVM016",
+                    "info",
+                    f"{vm.name}: no 'cpu' entries; qvm creates one default vCPU.",
+                    file=str(vm.source),
+                    vm=vm.name,
+                )
+            )
+    return findings
+
+
+def rule_floating_vcpus(system: HypervisorSystem) -> list[Finding]:
+    floating = sum(1 for vm in system.vms for vcpu in vm.vcpus if not vcpu.pinned())
+    if floating > system.host.pcpus:
+        return [
+            Finding(
+                "QVM017",
+                "warning",
+                f"{floating} floating vCPUs can run on any of {system.host.pcpus} pCPUs; "
+                "the host scheduler will preempt and migrate them.",
+                fix="Pin latency-sensitive vCPUs to clusters or runmasks.",
+            )
+        ]
+    return []
+
+
+def rule_unknown_hostdev(system: HypervisorSystem) -> list[Finding]:
+    if not system.host.devices:
+        return []
+    findings: list[Finding] = []
+    for vm in system.vms:
+        for vdev in vm.vdevs:
+            if vdev.hostdev and system.host.device(vdev.hostdev) is None:
+                findings.append(
+                    Finding(
+                        "QVM018",
+                        "warning",
+                        f"{vm.name}: hostdev {vdev.hostdev!r} is not listed in the host manifest.",
+                        file=str(vdev.source),
+                        line=vdev.line,
+                        vm=vm.name,
+                        fix="Add the device to host.json or correct the path.",
+                    )
+                )
+        for passthrough in vm.passthrough:
+            if passthrough.hostdev and system.host.device(passthrough.hostdev) is None:
+                findings.append(
+                    Finding(
+                        "QVM018",
+                        "warning",
+                        f"{vm.name}: passthrough hostdev {passthrough.hostdev!r} is not listed in the host manifest.",
+                        file=str(passthrough.source),
+                        line=passthrough.line,
+                        vm=vm.name,
+                    )
+                )
+    return findings
+
+
+def rule_duplicate_vm_names(system: HypervisorSystem) -> list[Finding]:
+    findings: list[Finding] = []
+    by_name: dict[str, list[VM]] = defaultdict(list)
+    for vm in system.vms:
+        by_name[vm.name].append(vm)
+    for name, vms in sorted(by_name.items()):
+        if len(vms) > 1:
+            files = unique_preserve_order(str(vm.source) for vm in vms)
+            findings.append(
+                Finding(
+                    "QVM019",
+                    "error",
+                    f"VM name {name!r} is defined in multiple files: {', '.join(files)}.",
+                    file=files[0],
+                    vm=name,
+                    fix="Give each qvm configuration a unique system name.",
+                )
+            )
+    return findings
+
+
+def rule_duplicate_name_options(system: HypervisorSystem) -> list[Finding]:
+    findings: list[Finding] = []
+    for vm in system.vms:
+        for vdev in vm.vdevs:
+            if vdev.name_count > 1:
+                findings.append(
+                    Finding(
+                        "QVM020",
+                        "error",
+                        f"{vm.name}: vdev {vdev.type} has {vdev.name_count} 'name' options; qvm uses the last one.",
+                        file=str(vdev.source),
+                        line=vdev.line,
+                        vm=vm.name,
+                        fix="Keep a single name option per vdev.",
+                    )
+                )
+    return findings
+
+
+def rule_parse_errors(system: HypervisorSystem) -> list[Finding]:
+    findings: list[Finding] = []
+    for parsed in system.parsed_files:
+        for error in parsed.parse_errors:
+            findings.append(
+                Finding(
+                    "QVM021",
+                    "error",
+                    f"Parse error: {error}",
+                    file=str(parsed.path),
+                )
+            )
+    return findings
+
+
+RULES = (
+    rule_system_present,
+    rule_memory_before_load,
+    rule_vcpu_overcommit,
+    rule_vcpu_pinning,
+    rule_cluster_validity,
+    rule_sched_priority,
+    rule_memory_overlap,
+    rule_memory_budget,
+    rule_hostdev_conflicts,
+    rule_mmio_overlap,
+    rule_interrupt_reference,
+    rule_missing_images,
+    rule_duplicate_vdev_names,
+    rule_unknown_vdev_type,
+    rule_default_cpu,
+    rule_floating_vcpus,
+    rule_unknown_hostdev,
+    rule_duplicate_vm_names,
+    rule_duplicate_name_options,
+    rule_parse_errors,
+)
+
+
+def lint(system: HypervisorSystem) -> list[Finding]:
+    findings: list[Finding] = []
+    for rule in RULES:
+        findings.extend(rule(system))
+    findings.sort(key=sort_key)
+    return findings
+
+
+def summarize(findings: list[Finding]) -> dict[str, int]:
+    summary = {"critical": 0, "error": 0, "warning": 0, "info": 0}
+    for finding in findings:
+        summary[finding.severity] = summary.get(finding.severity, 0) + 1
+    return summary
+
+
+def exit_code(findings: list[Finding]) -> int:
+    summary = summarize(findings)
+    if summary["critical"] or summary["error"]:
+        return 2
+    if summary["warning"]:
+        return 1
+    return 0

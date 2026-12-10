@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+dist/
+build/
+*.egg-info/
+report.html
+out/
+demo-out/
+qvm-guard-demo/
+qvm-guard-fixed/
+qvm-guard-report.html
+*.qvmconf.bak

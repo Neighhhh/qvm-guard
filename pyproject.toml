@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qvm-guard"
+version = "0.1.0"
+description = "Pre-flight validation and visualization for QNX Hypervisor configurations"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "QVM Guard contributors" }]
+dependencies = []
+
+[project.scripts]
+qvm-guard = "qvm_guard.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

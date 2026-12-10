@@ -1,0 +1,41 @@
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT / "src"))
+
+from qvm_guard.fixer import write_fixed  # noqa: E402
+from qvm_guard.host import load_host  # noqa: E402
+from qvm_guard.model import build_system  # noqa: E402
+from qvm_guard.rules import lint  # noqa: E402
+
+EXAMPLES = REPO_ROOT / "examples" / "mixed-criticality"
+
+
+class FixerTests(unittest.TestCase):
+    def test_fix_removes_vcpu_memory_and_hostdev_errors(self) -> None:
+        host = load_host(EXAMPLES / "host.json")
+        system = build_system(sorted(EXAMPLES.glob("*.qvmconf")), host, root=EXAMPLES)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            output_dir = Path(temporary) / "fixed"
+            result = write_fixed(system, output_dir)
+
+            self.assertTrue(result.files)
+            self.assertTrue(result.diff_path and result.diff_path.exists())
+
+            fixed_system = build_system(result.files, host, root=EXAMPLES)
+            findings = lint(fixed_system)
+            rules = {finding.rule_id for finding in findings}
+
+            self.assertNotIn("QVM004", rules)
+            self.assertNotIn("QVM008", rules)
+            self.assertNotIn("QVM009", rules)
+
+
+if __name__ == "__main__":
+    unittest.main()

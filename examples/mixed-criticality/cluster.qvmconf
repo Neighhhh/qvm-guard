@@ -1,0 +1,20 @@
+# Instrument cluster VM: QNX guest
+# BUG: shares /dev/qvmdisk0 with infotainment-vm.
+system cluster-vm
+
+ram 0,0xa0000
+reserve loc 0xa0000,0x20000
+rom 0xc0000,0x40000
+ram 1m,1023M
+load /vm/images/cluster.ifs
+
+cpu cluster _cpu-6 sched 8
+cpu cluster _cpu-7 sched 8
+
+vdev ioapic
+    loc 0xf8000000
+    intr apic
+    name cluster-ioapic
+vdev virtio-blk
+    hostdev /dev/qvmdisk0
+    name cluster-disk

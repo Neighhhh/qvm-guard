@@ -1,0 +1,397 @@
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .host import Host
+from .parser import Context, Directive, ParsedFile, parse_file
+from .util import parse_int, parse_int_list, parse_range
+
+
+@dataclass
+class VCPU:
+    index: int
+    clusters: list[str] = field(default_factory=list)
+    runmask: list[int] | None = None
+    priority: int | None = None
+    policy: str | None = None
+    sched_raw: str | None = None
+    partition: str | None = None
+    source: Path | None = None
+    line: int | None = None
+
+    def pcpus(self, host: Host) -> set[int]:
+        if self.runmask is not None:
+            return set(self.runmask)
+        if self.clusters:
+            result: set[int] = set()
+            for cluster in self.clusters:
+                pcpus = host.cluster_pcpus(cluster)
+                if pcpus:
+                    result.update(pcpus)
+            return result
+        return set(range(host.pcpus))
+
+    def pinned(self) -> bool:
+        return bool(self.runmask is not None or self.clusters)
+
+    def label(self) -> str:
+        return f"vCPU{self.index}"
+
+
+@dataclass
+class MemoryRegion:
+    kind: str  # ram, rom, reserve
+    start: int | None
+    length: int
+    source: Path
+    line: int
+    resolved_start: int | None = None
+
+    @property
+    def end(self) -> int:
+        base = self.resolved_start if self.resolved_start is not None else 0
+        return base + self.length
+
+    def range_label(self) -> str:
+        base = self.resolved_start if self.resolved_start is not None else self.start
+        if base is None:
+            return f"{self.length:#x} bytes"
+        return f"{base:#x}-{self.end - 1:#x}"
+
+
+@dataclass
+class VDev:
+    type: str
+    name: str | None
+    name_count: int
+    loc: tuple[int, int] | None
+    loc_raw: str | None
+    intr: str | None
+    hostdev: str | None
+    peer: str | None
+    source: Path
+    line: int
+    directives: list[Directive] = field(default_factory=list)
+
+    @property
+    def display_name(self) -> str:
+        return self.name or self.type
+
+    @property
+    def intr_controller(self) -> str | None:
+        if not self.intr:
+            return None
+        if ":" in self.intr:
+            return self.intr.split(":", 1)[0]
+        return self.intr
+
+
+@dataclass
+class Passthrough:
+    type: str
+    hostdev: str | None
+    name: str | None
+    source: Path
+    line: int
+
+
+@dataclass
+class VM:
+    name: str
+    source: Path
+    directives: list[Directive]
+    vcpus: list[VCPU] = field(default_factory=list)
+    memory: list[MemoryRegion] = field(default_factory=list)
+    vdevs: list[VDev] = field(default_factory=list)
+    passthrough: list[Passthrough] = field(default_factory=list)
+    loads: list[tuple[str, Path, int]] = field(default_factory=list)
+    cmdline: str | None = None
+    has_system: bool = False
+    system_first: bool = True
+    implicit_system: bool = False
+    default_cpu: bool = False
+
+    @property
+    def ram_bytes(self) -> int:
+        return sum(region.length for region in self.memory if region.kind == "ram")
+
+    @property
+    def rom_bytes(self) -> int:
+        return sum(region.length for region in self.memory if region.kind == "rom")
+
+
+@dataclass
+class HypervisorSystem:
+    host: Host
+    vms: list[VM]
+    parsed_files: list[ParsedFile]
+    root: Path | None = None
+
+
+def _context_index(directive: Directive, kind: str) -> str | None:
+    for context in directive.context:
+        if context.kind == kind:
+            return context.name
+    return None
+
+
+def _parse_sched(args: list[str]) -> tuple[int | None, str | None, str | None]:
+    if not args:
+        return None, None, None
+    raw = " ".join(args)
+    first = args[0]
+    policy: str | None = None
+
+    if len(args) >= 5:
+        policy = "s"
+
+    match = re.match(r"^(\d+)([a-zA-Z])?$", first)
+    if match:
+        priority_text = match.group(1)
+        suffix = match.group(2)
+        if suffix:
+            policy = suffix
+    else:
+        priority_text = re.match(r"^(\d+)", first).group(1) if re.match(r"^(\d+)", first) else ""
+
+    if len(args) >= 2 and args[1] in {"r", "f", "o", "s"}:
+        policy = args[1]
+
+    try:
+        priority = int(priority_text, 10) if priority_text else None
+    except ValueError:
+        priority = None
+
+    return priority, policy, raw
+
+
+def _parse_memory(kind: str, directive: Directive) -> MemoryRegion | None:
+    args = directive.args
+    if not args:
+        return None
+    if kind == "reserve":
+        if args[0] == "loc" and len(args) >= 2:
+            token = args[1]
+        else:
+            token = args[0]
+        try:
+            start, length = parse_range(token)
+        except ValueError:
+            return None
+        return MemoryRegion("reserve", start, length, directive.file, directive.line)
+    try:
+        start, length = parse_range(args[0])
+    except ValueError:
+        return None
+    return MemoryRegion(kind, start, length, directive.file, directive.line)
+
+
+def _parse_loc(raw: str | None) -> tuple[tuple[int, int] | None, str | None]:
+    if not raw:
+        return None, None
+    if raw.startswith("pci:") or raw in {"apic", "gic"}:
+        return None, raw
+    try:
+        if "," in raw:
+            start, length = parse_range(raw)
+            if start is None:
+                return None, raw
+            return (start, length), raw
+        address = parse_int(raw)
+        return (address, 0x1000), raw
+    except ValueError:
+        return None, raw
+
+
+def _build_vcpu(vm: VM, index: str, cpu_directive: Directive | None, subdirectives: list[Directive], host: Host) -> VCPU:
+    vcpu = VCPU(
+        index=int(index),
+        source=cpu_directive.file if cpu_directive else None,
+        line=cpu_directive.line if cpu_directive else None,
+    )
+
+    if cpu_directive and cpu_directive.args:
+        # QNX 8.0 shorthand: `cpu _cpu-3 sched 8r`
+        for token in cpu_directive.args:
+            for part in token.split(","):
+                part = part.strip()
+                if part:
+                    vcpu.clusters.append(part)
+
+    for directive in subdirectives:
+        if directive.option == "cluster":
+            for token in directive.args:
+                for part in token.split(","):
+                    part = part.strip()
+                    if part:
+                        vcpu.clusters.append(part)
+        elif directive.option == "runmask":
+            raw = " ".join(directive.args)
+            try:
+                vcpu.runmask = parse_int_list(raw)
+            except ValueError:
+                vcpu.runmask = []
+        elif directive.option == "sched":
+            vcpu.priority, vcpu.policy, vcpu.sched_raw = _parse_sched(directive.args)
+        elif directive.option == "partition":
+            vcpu.partition = directive.args[0] if directive.args else None
+
+    # Remove duplicates while preserving order.
+    vcpu.clusters = list(dict.fromkeys(vcpu.clusters))
+    return vcpu
+
+
+def _build_vdev(vm: VM, index: str, vdev_directive: Directive | None, subdirectives: list[Directive]) -> VDev:
+    vdev_type = vdev_directive.args[0] if vdev_directive and vdev_directive.args else "unknown"
+    source = vdev_directive.file if vdev_directive else (subdirectives[0].file if subdirectives else vm.source)
+    line = vdev_directive.line if vdev_directive else (subdirectives[0].line if subdirectives else 0)
+
+    name: str | None = None
+    name_count = 0
+    loc_raw: str | None = None
+    intr: str | None = None
+    hostdev: str | None = None
+    peer: str | None = None
+
+    for directive in subdirectives:
+        if directive.option == "name":
+            name = directive.args[0] if directive.args else None
+            name_count += 1
+        elif directive.option == "loc":
+            loc_raw = " ".join(directive.args)
+        elif directive.option == "intr":
+            intr = " ".join(directive.args)
+        elif directive.option == "hostdev":
+            hostdev = directive.args[0] if directive.args else None
+        elif directive.option == "peer":
+            peer = directive.args[0] if directive.args else None
+
+    loc, normalized_loc_raw = _parse_loc(loc_raw)
+    return VDev(
+        type=vdev_type,
+        name=name,
+        name_count=name_count,
+        loc=loc,
+        loc_raw=normalized_loc_raw,
+        intr=intr,
+        hostdev=hostdev,
+        peer=peer,
+        source=source,
+        line=line,
+        directives=subdirectives,
+    )
+
+
+def _build_vm(parsed: ParsedFile, name: str, directives: list[Directive], host: Host) -> VM:
+    vm = VM(
+        name=name,
+        source=parsed.path,
+        directives=directives,
+        has_system=any(directive.option == "system" for directive in directives),
+        system_first=parsed.system_first,
+        implicit_system=not any(directive.option == "system" for directive in directives),
+    )
+
+    cpu_directives: dict[str, Directive] = {}
+    cpu_sub: dict[str, list[Directive]] = {}
+    vdev_directives: dict[str, Directive] = {}
+    vdev_sub: dict[str, list[Directive]] = {}
+    pass_directives: dict[str, Directive] = {}
+    pass_sub: dict[str, list[Directive]] = {}
+
+    for directive in directives:
+        if len(directive.context) == 1:
+            if directive.option == "ram" or directive.option == "rom" or directive.option == "reserve":
+                region = _parse_memory(directive.option, directive)
+                if region:
+                    vm.memory.append(region)
+            elif directive.option == "load":
+                if directive.args:
+                    vm.loads.append((directive.args[0], directive.file, directive.line))
+            elif directive.option == "initrd":
+                args = list(directive.args)
+                if args and args[0] == "load":
+                    args = args[1:]
+                if args:
+                    vm.loads.append((args[0], directive.file, directive.line))
+            elif directive.option == "cmdline":
+                vm.cmdline = " ".join(directive.args)
+            continue
+
+        kind = directive.context[1].kind
+        index = directive.context[1].name
+        if kind == "cpu":
+            if directive.option == "cpu":
+                cpu_directives[index] = directive
+            else:
+                cpu_sub.setdefault(index, []).append(directive)
+        elif kind == "vdev":
+            if directive.option == "vdev":
+                vdev_directives[index] = directive
+            else:
+                vdev_sub.setdefault(index, []).append(directive)
+        elif kind == "pass":
+            if directive.option == "pass":
+                pass_directives[index] = directive
+            else:
+                pass_sub.setdefault(index, []).append(directive)
+
+    for index in sorted(cpu_directives, key=lambda item: int(item)):
+        vm.vcpus.append(_build_vcpu(vm, index, cpu_directives[index], cpu_sub.get(index, []), host))
+
+    if not vm.vcpus:
+        vm.default_cpu = True
+        vm.vcpus.append(VCPU(index=0, source=parsed.path, line=1))
+
+    for index in sorted(vdev_directives, key=lambda item: int(item)):
+        vm.vdevs.append(_build_vdev(vm, index, vdev_directives[index], vdev_sub.get(index, [])))
+
+    for index in sorted(pass_directives, key=lambda item: int(item)):
+        directive = pass_directives[index]
+        passthrough_type = directive.args[0] if directive.args else "unknown"
+        hostdev = None
+        name = None
+        for sub in pass_sub.get(index, []):
+            if sub.option == "hostdev" and sub.args:
+                hostdev = sub.args[0]
+            elif sub.option == "name" and sub.args:
+                name = sub.args[0]
+        vm.passthrough.append(
+            Passthrough(passthrough_type, hostdev, name, directive.file, directive.line)
+        )
+
+    # Resolve auto-allocated RAM/ROM starts in source order.
+    cursor = 0
+    for region in vm.memory:
+        if region.start is None:
+            region.resolved_start = cursor
+        else:
+            region.resolved_start = region.start
+        cursor = max(cursor, region.resolved_start + region.length)
+
+    return vm
+
+
+def build_system(paths: list[Path], host: Host, root: Path | None = None) -> HypervisorSystem:
+    parsed_files: list[ParsedFile] = []
+    vms: list[VM] = []
+
+    for path in paths:
+        parsed = parse_file(path)
+        parsed_files.append(parsed)
+
+        groups: dict[str, list[Directive]] = {}
+        for directive in parsed.directives:
+            vm_name = directive.context[0].name if directive.context else parsed.path.stem
+            groups.setdefault(vm_name, []).append(directive)
+
+        if not groups:
+            groups[parsed.vm_name or parsed.path.stem] = []
+
+        for name, directives in groups.items():
+            vms.append(_build_vm(parsed, name, directives, host))
+
+    vms.sort(key=lambda vm: (str(vm.source), vm.name))
+    return HypervisorSystem(host=host, vms=vms, parsed_files=parsed_files, root=root)
