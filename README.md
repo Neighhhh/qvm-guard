@@ -44,6 +44,12 @@ The sample is a three-VM automotive system:
 | `infotainment-vm` | Linux/Android guest | 2 vCPUs, 14 GB | both vCPUs pinned to pCPU 0; RAM overcommit |
 | `cluster-vm` | QNX instrument cluster | 2 vCPUs on pCPU 6/7 | shares `/dev/qvmdisk0` with infotainment |
 
+### Before and after
+
+The clean reference is in [`examples/mixed-criticality-fixed/`](examples/mixed-criticality-fixed/). After the fixes, the same system reports `0 critical, 0 error, 0 warning, 0 info`:
+
+![QVM Guard clean report](docs/report-fixed.png)
+
 ## Commands
 
 ```bash

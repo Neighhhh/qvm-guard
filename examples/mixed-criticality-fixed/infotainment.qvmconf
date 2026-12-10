@@ -1,0 +1,17 @@
+# Infotainment VM: Linux/Android guest
+# Fixed: vCPUs on pCPU 2 and 3, 12 GB so all guests fit the host.
+system infotainment-vm
+
+ram 0x80000000,12G
+load /vm/images/android.img
+
+cpu cluster _cpu-3 sched 5
+cpu cluster _cpu-2 sched 6
+
+vdev ioapic
+    loc 0xf8000000
+    intr apic
+    name infotainment-ioapic
+vdev virtio-blk
+    hostdev /dev/qvmdisk1
+    name infotainment-disk

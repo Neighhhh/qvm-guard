@@ -1,0 +1,31 @@
+{
+  "host": "example-x86_64",
+  "pcpus": 8,
+  "memory_bytes": 17179869184,
+  "clusters": {
+    "_cpu-0": [0],
+    "_cpu-1": [1],
+    "_cpu-2": [2],
+    "_cpu-3": [3],
+    "_cpu-4": [4],
+    "_cpu-5": [5],
+    "_cpu-6": [6],
+    "_cpu-7": [7],
+    "_cpu-2-3": [2, 3],
+    "_cpu-4-5": [4, 5]
+  },
+  "devices": {
+    "/dev/qvmdisk0": {
+      "type": "block",
+      "description": "cluster root filesystem disk"
+    },
+    "/dev/qvmdisk1": {
+      "type": "block",
+      "description": "infotainment root filesystem disk"
+    },
+    "/dev/ser2": {
+      "type": "serial",
+      "description": "host serial port"
+    }
+  }
+}
