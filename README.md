@@ -116,22 +116,7 @@ The full rationale and doc mapping are in [`docs/evidence.md`](docs/evidence.md)
 
 ## How it works
 
-```
-.qvmconf files ──► parser ──► directive AST
-                                  │
-host.json ────────────────────────┤
-                                  ▼
-                           resource model
-                        (host + VMs + devices)
-                                  │
-                                  ▼
-                             rule engine
-                                  │
-              ┌───────────────────┼───────────────────┐
-              ▼                   ▼                   ▼
-          CLI report         HTML topology        fix engine
-          (JSON/text)          (static)          (patched config)
-```
+![QVM Guard architecture](docs/architecture.png)
 
 - The parser is context-aware: `system`, `cpu`, `vdev`, and `pass` establish contexts; repeated options follow QNX's last-wins rules; unknown options are preserved.
 - The host manifest models pCPUs, clusters, memory, and devices. The sample manifest is synthetic; in a real system these come from the BSP/startup and hardware design.
