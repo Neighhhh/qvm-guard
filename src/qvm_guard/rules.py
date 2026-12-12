@@ -9,7 +9,6 @@ from .util import format_bytes, sort_key, unique_preserve_order
 
 X86_ONLY_VDEVS = {
     "8259",
-    "apic",
     "ioapic",
     "hpet",
     "mc146818",
@@ -23,7 +22,6 @@ ARM_ONLY_VDEVS = {
 
 KNOWN_VDEV_TYPES = {
     "8259",
-    "apic",
     "gic",
     "hpet",
     "ioapic",
@@ -176,17 +174,59 @@ def rule_vcpu_pinning(system: HypervisorSystem) -> list[Finding]:
         if len(entries) < 2:
             continue
 
-        priorities = {vcpu.priority for _, vcpu in entries}
-        vm_names = {vm.name for vm, _ in entries}
-        severity = "critical" if len(priorities) > 1 or len(vm_names) > 1 else "warning"
+        criticality = system.host.criticality
+        safety = [
+            (vm, vcpu)
+            for vm, vcpu in entries
+            if criticality.get(vm.name) == "safety"
+        ]
+        best_effort = [
+            (vm, vcpu)
+            for vm, vcpu in entries
+            if criticality.get(vm.name) != "safety"
+        ]
+
+        if safety and best_effort:
+            safety_priorities = {vcpu.priority for _, vcpu in safety}
+            best_priorities = {vcpu.priority for _, vcpu in best_effort}
+            best_at_or_above = any(
+                (best or 0) >= (safe or 0)
+                for best in best_priorities
+                for safe in safety_priorities
+            )
+            if not best_at_or_above:
+                # Safety is above the best-effort vCPUs. This is a documented
+                # sharing design, not a priority inversion; isolation remains
+                # the safer choice when the safety case requires it.
+                continue
+            severity = "critical"
+            reason = (
+                "Best-effort vCPUs are at or above the safety vCPU's priority and can starve it."
+            )
+        elif safety and not best_effort:
+            priorities = {vcpu.priority for _, vcpu in safety}
+            severity = "critical" if len(priorities) > 1 else "warning"
+            reason = "Multiple safety vCPUs share one pCPU; verify their deadlines."
+        elif criticality:
+            # All best-effort: priority contention is a warning, not a safety bug.
+            severity = "warning"
+            reason = "Best-effort vCPUs share a pCPU; their deadlines may collide."
+        else:
+            priorities = {vcpu.priority for _, vcpu in entries}
+            vm_names = {vm.name for vm, _ in entries}
+            severity = "critical" if len(priorities) > 1 or len(vm_names) > 1 else "warning"
+            reason = (
+                "Multiple vCPUs on one pCPU can cause timeouts, spin loops, or a vCPU "
+                "that never runs; different priorities make it worse."
+            )
+
         description = ", ".join(_vcpu_description(vm, vcpu) for vm, vcpu in entries)
+        vm_names = {vm.name for vm, _ in entries}
         findings.append(
             Finding(
                 "QVM004",
                 severity,
-                f"pCPU {pcpu} is shared by {description}. "
-                "Multiple vCPUs on one pCPU can cause timeouts, spin loops, or a vCPU that never runs; "
-                "different priorities make it worse.",
+                f"pCPU {pcpu} is shared by {description}. {reason}",
                 file=str(entries[0][0].source),
                 line=entries[0][1].line,
                 vm=", ".join(sorted(vm_names)),
@@ -276,65 +316,211 @@ def rule_memory_overlap(system: HypervisorSystem) -> list[Finding]:
 
 def rule_memory_budget(system: HypervisorSystem) -> list[Finding]:
     total = sum(vm.ram_bytes for vm in system.vms)
-    if total > system.host.memory_bytes:
+    reserve = system.host.reserve_bytes
+    budget = system.host.memory_bytes - reserve
+    if total > budget:
+        reserve_note = (
+            f" after reserving {format_bytes(reserve)} for the host" if reserve else ""
+        )
         return [
             Finding(
                 "QVM008",
                 "error",
-                f"Guest RAM totals {format_bytes(total)}, but the host has only "
-                f"{format_bytes(system.host.memory_bytes)}. qvm cannot allocate the guests.",
+                f"Guest RAM totals {format_bytes(total)}, but the host budget is "
+                f"{format_bytes(budget)}{reserve_note}. qvm cannot allocate the guests.",
                 fix="Reduce guest RAM or increase host memory.",
             )
         ]
     return []
 
 
-def rule_hostdev_conflicts(system: HypervisorSystem) -> list[Finding]:
+def _pass_host_range(passthrough) -> tuple[int, int] | None:
+    loc = passthrough.loc
+    if loc is None or loc.kind not in {"mem", "io"}:
+        return None
+    start = loc.host_start if loc.host_start is not None else loc.guest_start
+    if start is None or loc.length is None:
+        return None
+    return start, start + loc.length
+
+
+def _pass_label(passthrough, kind: str = "loc") -> str:
+    if kind == "intr" and passthrough.intr:
+        suffix = f"={passthrough.host_vector}" if passthrough.host_vector is not None else ""
+        return f"pass intr {passthrough.intr}{suffix}"
+    if passthrough.loc is not None:
+        return f"pass loc {passthrough.loc.raw}"
+    if passthrough.intr:
+        return f"pass intr {passthrough.intr}"
+    return "pass"
+
+
+def _duplicate_resource_findings(
+    resource: str,
+    owners: list[tuple[VM, object]],
+    findings: list[Finding],
+    kind: str = "loc",
+) -> None:
+    by_vm: dict[str, list[object]] = defaultdict(list)
+    for vm, passthrough in owners:
+        by_vm[vm.name].append(passthrough)
+
+    if len(by_vm) > 1:
+        description = ", ".join(
+            f"{vm_name} ({', '.join(_pass_label(item, kind) for item in items)})"
+            for vm_name, items in sorted(by_vm.items())
+        )
+        first = owners[0][1]
+        findings.append(
+            Finding(
+                "QVM009",
+                "critical",
+                f"{resource} is passed through to multiple VMs: {description}. "
+                "A physical resource must not be controlled by two guests at once.",
+                file=str(getattr(first, "source", "")),
+                line=getattr(first, "line", None),
+                vm=", ".join(sorted(by_vm)),
+                fix="Give the resource to one VM, or resolve the ownership conflict in the host design.",
+            )
+        )
+    elif len(owners) > 1:
+        first = owners[0][1]
+        findings.append(
+            Finding(
+                "QVM010",
+                "warning",
+                f"{resource} is passed through more than once inside {owners[0][0].name}.",
+                file=str(getattr(first, "source", "")),
+                line=getattr(first, "line", None),
+                vm=owners[0][0].name,
+                fix="Use a separate resource for each pass-through device.",
+            )
+        )
+
+
+def rule_pass_through_conflicts(system: HypervisorSystem) -> list[Finding]:
     findings: list[Finding] = []
-    claims: dict[str, list[tuple[VM, str]]] = defaultdict(list)
+    ranges: list[tuple[VM, object, int, int]] = []
+    pci: dict[str, list[tuple[VM, object]]] = defaultdict(list)
+    interrupts: dict[int, list[tuple[VM, object]]] = defaultdict(list)
+    devids: dict[str, list[tuple[VM, object]]] = defaultdict(list)
 
     for vm in system.vms:
-        for vdev in vm.vdevs:
-            if vdev.hostdev:
-                claims[vdev.hostdev].append((vm, vdev.display_name))
         for passthrough in vm.passthrough:
-            if passthrough.hostdev:
-                claims[passthrough.hostdev].append((vm, passthrough.name or passthrough.type))
+            host_range = _pass_host_range(passthrough)
+            if host_range is not None:
+                ranges.append((vm, passthrough, host_range[0], host_range[1]))
 
-    for hostdev, owners in sorted(claims.items()):
-        by_vm: dict[str, list[str]] = defaultdict(list)
-        for vm, label in owners:
-            by_vm[vm.name].append(label)
+            if passthrough.loc is not None and passthrough.loc.kind == "pci":
+                bdf = passthrough.loc.host_bdf or passthrough.loc.guest_bdf
+                if bdf:
+                    pci[bdf].append((vm, passthrough))
 
-        if len(by_vm) > 1:
-            description = ", ".join(
-                f"{vm_name} ({', '.join(labels)})" for vm_name, labels in sorted(by_vm.items())
-            )
-            findings.append(
-                Finding(
-                    "QVM009",
-                    "critical",
-                    f"Host device {hostdev} is claimed by multiple VMs: {description}. "
-                    "A host device can only be owned by one VM at a time.",
-                    file=str(next(vm.source for vm, _ in owners)),
-                    line=next((vdev.line for vm in system.vms for vdev in vm.vdevs if vdev.hostdev == hostdev), None),
-                    vm=", ".join(sorted(by_vm)),
-                    fix="Assign the device to one VM and give the other a different host device.",
-                )
-            )
-        else:
-            labels = by_vm[next(iter(by_vm))]
-            if len(labels) > 1:
+            if passthrough.host_vector is not None:
+                # Guest interrupt numbers are per-VM namespaces. Only an
+                # explicitly pinned host vector can collide across guests.
+                interrupts[passthrough.host_vector].append((vm, passthrough))
+
+            if passthrough.devid:
+                devids[passthrough.devid].append((vm, passthrough))
+
+    for index, (vm_a, pass_a, start_a, end_a) in enumerate(ranges):
+        for vm_b, pass_b, start_b, end_b in ranges[index + 1 :]:
+            if not (start_a < end_b and start_b < end_a):
+                continue
+            if vm_a is vm_b:
                 findings.append(
                     Finding(
                         "QVM010",
                         "warning",
-                        f"Host device {hostdev} is used more than once inside {next(iter(by_vm))}.",
-                        file=str(next(vm.source for vm, _ in owners)),
-                        vm=next(iter(by_vm)),
-                        fix="Use a separate host device for each vdev.",
+                        f"Host physical range {start_a:#x}-{end_a - 1:#x} is passed through "
+                        f"more than once inside {vm_a.name}.",
+                        file=str(pass_b.source),
+                        line=pass_b.line,
+                        vm=vm_a.name,
+                        fix="Remove the duplicate pass-through region or split it intentionally.",
                     )
                 )
+                continue
+            findings.append(
+                Finding(
+                    "QVM009",
+                    "critical",
+                    f"Host physical range {start_a:#x}-{end_a - 1:#x} is passed through to "
+                    f"{vm_a.name} and {vm_b.name}. Two guests must not control the same "
+                    "host physical memory.",
+                    file=str(pass_b.source),
+                    line=pass_b.line,
+                    vm=f"{vm_a.name}, {vm_b.name}",
+                    fix="Give each VM a distinct host-physical range, or pass it to only one VM.",
+                )
+            )
+
+    for bdf, owners in sorted(pci.items()):
+        _duplicate_resource_findings(f"Host PCI function {bdf}", owners, findings)
+
+    for vector, owners in sorted(interrupts.items()):
+        _duplicate_resource_findings(
+            f"Host interrupt vector {vector}", owners, findings, kind="intr"
+        )
+
+    for devid, owners in sorted(devids.items()):
+        _duplicate_resource_findings(f"Device ID range {devid}", owners, findings)
+
+    return findings
+
+
+def rule_shared_backing_file(system: HypervisorSystem) -> list[Finding]:
+    findings: list[Finding] = []
+    claims: dict[str, list[tuple[VM, VDev, bool]]] = defaultdict(list)
+
+    for vm in system.vms:
+        for vdev in vm.vdevs:
+            if not vdev.hostdev:
+                continue
+            path = vdev.hostdev
+            read_only = path.startswith("<")
+            if read_only:
+                path = path[1:]
+            claims[path].append((vm, vdev, read_only))
+
+    for path, owners in sorted(claims.items()):
+        by_vm: dict[str, list[str]] = defaultdict(list)
+        for vm, vdev, _ in owners:
+            by_vm[vm.name].append(vdev.display_name)
+
+        if len(by_vm) > 1:
+            if all(read_only for _, _, read_only in owners):
+                continue
+            description = ", ".join(
+                f"{vm_name} ({', '.join(labels)})" for vm_name, labels in sorted(by_vm.items())
+            )
+            first_vm, first_vdev, _ = owners[0]
+            findings.append(
+                Finding(
+                    "QVM028",
+                    "warning",
+                    f"Emulated vdevs in multiple VMs use the same host backing file {path!r}: "
+                    f"{description}. Concurrent writes can corrupt the file unless it is read-only.",
+                    file=str(first_vdev.source),
+                    line=first_vdev.line,
+                    vm=", ".join(sorted(by_vm)),
+                    fix=f"Give each VM a separate backing file, or use '<{path}' for read-only.",
+                )
+            )
+        elif len(owners) > 1:
+            first_vm, first_vdev, _ = owners[0]
+            findings.append(
+                Finding(
+                    "QVM010",
+                    "warning",
+                    f"Host backing file {path!r} is used more than once inside {next(iter(by_vm))}.",
+                    file=str(first_vdev.source),
+                    line=first_vdev.line,
+                    vm=next(iter(by_vm)),
+                    fix="Use a separate backing file for each vdev.",
+                )
+            )
     return findings
 
 
@@ -507,28 +693,21 @@ def rule_unknown_hostdev(system: HypervisorSystem) -> list[Finding]:
     findings: list[Finding] = []
     for vm in system.vms:
         for vdev in vm.vdevs:
-            if vdev.hostdev and system.host.device(vdev.hostdev) is None:
+            hostdev = vdev.hostdev
+            if not hostdev:
+                continue
+            if hostdev.startswith("<"):
+                hostdev = hostdev[1:]
+            if system.host.device(hostdev) is None:
                 findings.append(
                     Finding(
                         "QVM018",
                         "warning",
-                        f"{vm.name}: hostdev {vdev.hostdev!r} is not listed in the host manifest.",
+                        f"{vm.name}: hostdev {hostdev!r} is not listed in the host manifest.",
                         file=str(vdev.source),
                         line=vdev.line,
                         vm=vm.name,
                         fix="Add the device to host.json or correct the path.",
-                    )
-                )
-        for passthrough in vm.passthrough:
-            if passthrough.hostdev and system.host.device(passthrough.hostdev) is None:
-                findings.append(
-                    Finding(
-                        "QVM018",
-                        "warning",
-                        f"{vm.name}: passthrough hostdev {passthrough.hostdev!r} is not listed in the host manifest.",
-                        file=str(passthrough.source),
-                        line=passthrough.line,
-                        vm=vm.name,
                     )
                 )
     return findings
@@ -603,7 +782,8 @@ def rule_shadowed_options(system: HypervisorSystem) -> list[Finding]:
                         "QVM022",
                         "warning",
                         f"{vm.name}: option {directive.option!r} is repeated in the same context; "
-                        f"qvm uses the last value at line {directive.line}, shadowing line {previous_line}.",
+                        f"QVM Guard assumes the last value at line {directive.line} wins, shadowing "
+                        f"line {previous_line}. Confirm this is the intended value.",
                         file=str(directive.file),
                         line=directive.line,
                         vm=vm.name,
@@ -636,8 +816,8 @@ def rule_forward_interrupt_reference(system: HypervisorSystem) -> list[Finding]:
                         "QVM023",
                         "error",
                         f"{vm.name}: vdev {vdev.display_name} references controller {controller!r} "
-                        "before it is declared. qvm reads the file in a single pass; declare the "
-                        "controller first.",
+                        "before it is declared. Declare the controller first to avoid a forward "
+                        "reference that may not resolve the way the config implies.",
                         file=str(vdev.source),
                         line=vdev.line,
                         vm=vm.name,
@@ -745,7 +925,8 @@ RULES = (
     rule_sched_priority,
     rule_memory_overlap,
     rule_memory_budget,
-    rule_hostdev_conflicts,
+    rule_pass_through_conflicts,
+    rule_shared_backing_file,
     rule_mmio_overlap,
     rule_interrupt_reference,
     rule_missing_images,

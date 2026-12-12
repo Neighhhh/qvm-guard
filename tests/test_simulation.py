@@ -7,9 +7,11 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
-from qvm_guard.host import load_host  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+
+from qvm_guard.host import Host, load_host  # noqa: E402
 from qvm_guard.model import build_system  # noqa: E402
-from qvm_guard.simulation import load_workloads, simulate  # noqa: E402
+from qvm_guard.simulation import Workload, load_workloads, simulate  # noqa: E402
 
 
 def simulate_example(name: str):
@@ -42,6 +44,24 @@ class SimulationTests(unittest.TestCase):
         self.assertGreater(payload["summary"]["missed"], 0)
         self.assertEqual(payload["pcpus"][0]["pcpu"], 0)
         self.assertTrue(payload["pcpus"][0]["segments"])
+
+    def test_round_robin_shares_a_pcpu(self) -> None:
+        host = Host(name="rr", pcpus=1, memory_bytes=8 * 1024**3)
+        system = SimpleNamespace(host=host)
+        workloads = [
+            Workload(
+                vm="a", vcpu=0, period_us=1000, exec_us=100, deadline_us=1000,
+                priority=10, affinity=[0], policy="r",
+            ),
+            Workload(
+                vm="b", vcpu=0, period_us=1000, exec_us=100, deadline_us=1000,
+                priority=10, affinity=[0], policy="r",
+            ),
+        ]
+        result = simulate(system, workloads, 100)
+        runtimes = {task.vm: task.runtime_us for task in result.tasks}
+        self.assertEqual(runtimes, {"a": 50, "b": 50})
+        self.assertEqual(result.total_missed, 0)
 
 
 if __name__ == "__main__":

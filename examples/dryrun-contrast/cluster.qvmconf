@@ -11,5 +11,5 @@ vdev ioapic
     intr apic
     name cluster-ioapic
 vdev virtio-blk
-    hostdev /dev/qvmdisk0
+    hostdev /dev/hd1t178
     name cluster-disk

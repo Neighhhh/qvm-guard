@@ -51,7 +51,7 @@ Run it on the QNX target/host, not on the Linux host. The paths in `load` must e
 
 ## Per-VM dryrun vs system-level validation
 
-`qvm dryrun` validates one VM. [`examples/dryrun-contrast/`](../examples/dryrun-contrast/) contains three files that each pass individually but collide as a system (shared pCPU, shared host device). Run the helper against each file to capture the per-VM half; run `qvm-guard lint` on the directory for the system half.
+`qvm dryrun` validates one VM. [`examples/dryrun-contrast/`](../examples/dryrun-contrast/) contains three files that each pass individually but collide as a system (shared pCPU, shared host physical range and interrupt vector, shared writable vdev backing path). Run the helper against each file to capture the per-VM half; run `qvm-guard lint` on the directory for the system half.
 
 ## Recording evidence
 

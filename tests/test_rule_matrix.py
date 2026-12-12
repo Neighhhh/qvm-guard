@@ -22,8 +22,8 @@ DEFAULT_HOST = {
     "memory_bytes": 16 * 1024**3,
     "clusters": {"_cpu-0": [0], "_cpu-1": [1], "_cpu-2": [2], "_cpu-3": [3]},
     "devices": {
-        "/dev/qvmdisk0": {"type": "block"},
-        "/dev/qvmdisk1": {"type": "block"},
+        "/dev/hd1t178": {"type": "block"},
+        "/dev/hd1t179": {"type": "block"},
     },
 }
 
@@ -93,13 +93,19 @@ CASES = [
     ),
     Case(
         "QVM009",
-        [base("a", "vdev virtio-blk\n    hostdev /dev/qvmdisk0"), base("b", "vdev virtio-blk\n    hostdev /dev/qvmdisk0")],
-        [base("a", "vdev virtio-blk\n    hostdev /dev/qvmdisk0"), base("b", "vdev virtio-blk\n    hostdev /dev/qvmdisk1")],
+        [
+            base("a", "pass\n    loc mem:0xfe200000,0x200000,rn\n    intr 57"),
+            base("b", "pass\n    loc mem:0xfe200000,0x200000,rn\n    intr 57"),
+        ],
+        [
+            base("a", "pass\n    loc mem:0xfe200000,0x200000,rn\n    intr 57"),
+            base("b", "pass\n    loc mem:0xfe400000,0x200000,rn\n    intr 58"),
+        ],
     ),
     Case(
         "QVM010",
-        [base(extra="vdev virtio-blk\n    hostdev /dev/qvmdisk0\nvdev virtio-blk\n    hostdev /dev/qvmdisk0")],
-        [base(extra="vdev virtio-blk\n    hostdev /dev/qvmdisk0")],
+        [base(extra="vdev virtio-blk\n    hostdev /dev/hd1t178\nvdev virtio-blk\n    hostdev /dev/hd1t178")],
+        [base(extra="vdev virtio-blk\n    hostdev /dev/hd1t178")],
     ),
     Case(
         "QVM011",
@@ -140,7 +146,7 @@ CASES = [
     Case(
         "QVM018",
         [base(extra="vdev virtio-blk\n    hostdev /dev/not-in-host")],
-        [base(extra="vdev virtio-blk\n    hostdev /dev/qvmdisk0")],
+        [base(extra="vdev virtio-blk\n    hostdev /dev/hd1t178")],
     ),
     Case(
         "QVM019",
@@ -189,6 +195,17 @@ CASES = [
         [base().replace("ram 0,1G", "ram not-a-number")],
         [base()],
     ),
+    Case(
+        "QVM028",
+        [
+            base("a", "vdev virtio-blk\n    hostdev /dev/hd1t178"),
+            base("b", "vdev virtio-blk\n    hostdev /dev/hd1t178"),
+        ],
+        [
+            base("a", "vdev virtio-blk\n    hostdev /dev/hd1t178"),
+            base("b", "vdev virtio-blk\n    hostdev /dev/hd1t179"),
+        ],
+    ),
 ]
 
 
@@ -213,7 +230,7 @@ def lint_case(configs: list[str], host_data: dict) -> set[str]:
 class RuleMatrixTests(unittest.TestCase):
     def test_every_rule_has_failing_and_passing_fixture(self) -> None:
         covered = {case.rule_id for case in CASES}
-        expected = {f"QVM{index:03d}" for index in range(1, 28)}
+        expected = {f"QVM{index:03d}" for index in range(1, 29)}
         self.assertEqual(covered, expected)
 
         for case in CASES:

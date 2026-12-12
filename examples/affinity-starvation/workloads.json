@@ -8,13 +8,13 @@
   "vms": {
     "safety-vm": {
       "vcpus": {
-        "0": {"exec_us": 300}
+        "0": {"exec_us": 200, "deadline_us": 500}
       }
     },
     "infotainment-vm": {
       "vcpus": {
-        "0": {"exec_us": 800},
-        "1": {"exec_us": 800}
+        "0": {"exec_us": 350},
+        "1": {"exec_us": 350}
       }
     },
     "cluster-vm": {

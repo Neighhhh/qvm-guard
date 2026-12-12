@@ -15,5 +15,5 @@ vdev ioapic
     intr apic
     name infotainment-ioapic
 vdev virtio-blk
-    hostdev /dev/qvmdisk0
+    hostdev /dev/hd1t178
     name infotainment-disk

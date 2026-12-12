@@ -2,19 +2,15 @@
 
 **Design-time validation and multi-pCPU scheduling what-if for QNX Hypervisor configurations.**
 
-QVM Guard catches the resource conflicts and risky vCPU layouts that turn a mixed-criticality QNX Hypervisor system into a boot loop, a missed deadline, or a priority-inversion bug — before it reaches the target.
+QVM Guard catches the resource conflicts and vCPU placement bugs that turn a mixed-criticality QNX Hypervisor system into a missed deadline before it reaches the target.
 
 ![QVM Guard HTML report](docs/report.png)
 
 ## Why this exists
 
-QNX Hypervisor configurations are hand-written `.qvmconf` files. QNX's own documentation warns:
+QNX's Hypervisor guide describes what can happen when two vCPUs **in the same VM** share a physical CPU: timeouts, delays, spin loops, and a lower-priority vCPU that may never get to run. QVM Guard treats that host-scheduling hazard as a system-level design question. The cross-VM extension is ours: qvm places vCPU threads from every VM on the same host pCPUs, so a best-effort VM can starve a safety VM before either guest sees a problem.
 
-> "A poorly considered configuration, especially the vCPU configuration, can have significant undesired consequences. For example, if you configure two vCPUs in a VM to share the same physical CPU ... your guest may see unexpected behavior: timeouts, delays, spin loops never returning... the lower priority vCPU may never get a chance to run."
-
-`qvm` validates a config when it starts — on the target, after deployment. QVM Guard validates it statically on the host, models the host/VM resource allocation, and **simulates the deadline consequences** of the placement.
-
-QNX's 2026 SDV developer survey found 35% of automotive developer time goes to foundational integration. QVM Guard is an integration tool: it shortens the configure → boot → debug loop for mixed-criticality systems.
+`qvm` validates a config when a VM starts, on the target, after deployment. `qvm dryrun` validates **one VM** at a time. QVM Guard validates the set of `.qvmconf` files plus a host manifest on the host, and simulates the deadline consequences of the placement.
 
 ## Demo
 
@@ -23,217 +19,125 @@ python3 -m pip install -e .
 qvm-guard demo
 ```
 
-Expected summary:
+The sample is a three-VM automotive system. pCPU 0 runs safety at priority 10 and two infotainment vCPUs at priorities 12/11. Demand is only **90%** of the 1 ms period (200 + 350 + 350 µs), but safety has a **500 µs deadline** and cannot start until 700 µs:
 
 ```
-2 critical, 1 error, 3 warning, 0 info
-pCPU 0: 100.0% utilized; 10 missed job(s)
-safety-vm/vCPU0  prio 10  300/1000us  10/10 job(s) missed
+1 critical, 1 error, 1 warning, 0 info
+pCPU 0: 90.0% utilized; 10 missed job(s)
+safety-vm/vCPU0 [safety] prio 10 pCPU 0 200/1000us 10/10 job(s) missed (10 late, 0 unfinished)
+Safety-critical misses: 10
 ```
 
-The demo then applies the fixes, re-lints, and re-simulates the fixed placement — which reports no deadline misses.
+The report makes the timing visible: safety runs from 700 to 900 µs and misses the 500 µs deadline on every job. It finishes late; it does not hang. The other findings are a 17 GB guest total against a 15 GiB budget (16 GiB host minus a 1 GiB reserve) and two emulated vdevs sharing `/dev/hd1t178` as a backing file.
 
-The demo writes:
+The demo then applies fixes and re-simulates. Outputs:
 
-- `demo-out/report.html` — CPU topology, scheduling Gantt, memory budget, device ownership, findings.
-- `demo-out/fixed/` — repaired `.qvmconf` files.
-- `demo-out/fixed/diff.patch` — exactly what changed.
+- `demo-out/report.html` — topology, Gantt, memory budget, host paths, findings.
+- `demo-out/fixed/` — repaired configs and a minimal `diff.patch`.
 - `demo-out/fixed/fixes.json` — applied fixes and remaining findings.
 
-The sample is a three-VM automotive system:
+### Two valid fixes
 
-| VM | Role | Intended config | Planted bug |
-|---|---|---|---|
-| `safety-vm` | QNX OS for Safety | 2 vCPUs on pCPU 0/1, 2 GB | — |
-| `infotainment-vm` | Linux/Android guest | 2 vCPUs, 14 GB | both vCPUs pinned to pCPU 0 with priorities 12/11, above the safety VM; RAM overcommit |
-| `cluster-vm` | QNX instrument cluster | 2 vCPUs on pCPU 6/7 | shares `/dev/qvmdisk0` with infotainment |
+**Re-prioritise:** keep both VMs on pCPU 0, put safety above infotainment, and leave room in RAM. This is the checked-in reference in [`examples/mixed-criticality-fixed/`](examples/mixed-criticality-fixed/). pCPU 0 stays at 90% and no deadlines are missed:
 
-The most dangerous bug is not the memory overcommit. It is the priority inversion: the best-effort infotainment vCPUs are allowed to preempt the safety-critical vCPU on pCPU 0. The scheduler makes that visible.
+```bash
+qvm-guard simulate examples/mixed-criticality-fixed \
+  --host examples/mixed-criticality-fixed/host.json \
+  --workloads examples/mixed-criticality-fixed/workloads.json
+```
+
+**Isolate:** keep safety on pCPU 0/1 and move infotainment to pCPU 2/3. This is what `qvm-guard fix` produces automatically using the host `criticality` map. It also moves the duplicate disk to `/dev/hd1t179` and trims the largest RAM region to fit. Choose this when the safety case forbids sharing a pCPU at all.
+
+The fixer is deliberately narrow. It copies the original file and edits only the lines it can justify — affinity, `hostdev`, and `ram` — preserving comments, ordering, and formatting. It does not silently rewrite a config or invent pass-through options.
 
 ## Scheduling what-if
 
-Static rules tell you *what* is wrong. The scheduler shows *why it matters*.
+Each vCPU gets a periodic workload from `workloads.json` (period, execution time, deadline). The simulator is **tick-based** at 1 µs resolution and schedules globally across host pCPUs:
 
-Each vCPU gets a periodic workload from `workloads.json`:
+- highest priority first, preemptive;
+- affinity sets are respected, so a vCPU may migrate only inside its cluster/runmask;
+- equal priority is FIFO by default; a vCPU configured with policy `r` uses least-recently-run round-robin;
+- a job that completes after its deadline is reported as **late**; one that never completes in the horizon is **unfinished**;
+- `simulate` exits 2 only when a **safety-critical** task misses (when `criticality` is configured).
 
-```json
-{
-  "horizon_us": 10000,
-  "vms": {
-    "infotainment-vm": {
-      "vcpus": {
-        "0": {"period_us": 1000, "exec_us": 400, "deadline_us": 1000},
-        "1": {"period_us": 1000, "exec_us": 400, "deadline_us": 1000}
-      }
-    }
-  }
-}
-```
+It is a placement-comparison model, not a QNX timing guarantee. It does not model interrupts, host threads, cache effects, context-switch cost, or the guest scheduler. The report says so.
 
-QVM Guard simulates fixed-priority preemptive vCPU scheduling globally across the host pCPUs, respecting each vCPU's affinity set. The broken placement produces:
+## SMP and affinity
 
-```
-pCPU 0: 100.0% utilized; 10 missed job(s)
-  safety-vm/vCPU0  prio 10  300/1000us  10/10 job(s) missed
-```
-
-On pCPU 0 the three vCPUs demand 300 + 400 + 400 = 1100 µs per 1 ms period. The infotainment vCPUs run at priorities 12 and 11; the safety vCPU at priority 10 gets only the leftover 200 µs and never completes a period. The report renders a Gantt timeline per pCPU with the missed task highlighted. After `qvm-guard fix`, every vCPU has its own pCPU and the same workload reports **no deadline misses**.
-
-This is an approximate vCPU-only model. It uses global fixed-priority preemption with affinity sets and FIFO within equal priority; it does not model interrupts, host threads, cache effects, context-switch cost, or the guest scheduler. Use it to compare placements, not as a QNX timing guarantee.
-
-## SMP and affinity: the layer Scheduloscope does not model
-
-Scheduloscope is a strong thread-level QNX scheduling analyzer, but its v1 README states that SMP scheduling with thread affinity is **not modelled yet**. QVM Guard is the hypervisor layer above it: it models multi-VM pCPU affinity and migration.
-
-`examples/affinity-starvation/` is a four-pCPU host where two best-effort infotainment vCPUs have affinity `{0,1}` and the safety vCPU is pinned to pCPU 0. The infotainment vCPUs occupy pCPU 0 and 1; pCPU 3 sits idle; the safety vCPU misses **10/10** deadlines. That is a platform placement bug, not a guest task-set bug.
+`examples/affinity-starvation/` is a four-pCPU host where two infotainment vCPUs have affinity `{0,1}` and the safety vCPU is pinned to pCPU 0. Both infotainment vCPUs occupy pCPU 0 and 1, pCPU 3 sits idle, and safety starts 350 µs late and misses its 500 µs deadline on all 10 jobs. The fix moves infotainment to pCPU 1 and 3 and keeps safety on pCPU 0.
 
 ```bash
 qvm-guard demo --scenario affinity
-qvm-guard simulate examples/affinity-starvation \
-  --host examples/affinity-starvation/host.json \
-  --workloads examples/affinity-starvation/workloads.json
 ```
 
 ![Affinity starvation report](docs/report-affinity.png)
 
-`qvm-guard fix` pins the infotainment vCPUs to pCPU 1 and 3, keeps the safety VM on pCPU 0, and re-simulates with zero misses. See [`docs/competitive.md`](docs/competitive.md) for a fair comparison and the complementary workflow.
+This is the hypervisor placement layer above a thread-level scheduler. It is complementary to a guest task-set analyzer, not a replacement.
 
-## Before and after
+## The `qvm dryrun` gap
 
-The clean reference is in [`examples/mixed-criticality-fixed/`](examples/mixed-criticality-fixed/). After the fixes, the same system reports `0 critical, 0 error, 0 warning, 0 info` and no deadline misses:
-
-![QVM Guard clean report](docs/report-fixed.png)
-
-## Why not just `qvm`?
-
-`qvm` validates a configuration when the VM starts. That is necessary, but it is late: the failure happens on the target, after deployment, and some dangerous configurations are perfectly legal.
-
-QVM Guard catches the design-time cases `qvm` cannot reason about:
-
-- **risky-but-legal pinning** — two vCPUs on one pCPU with different priorities; `qvm` accepts the config, the guest may later miss deadlines.
-- **misprioritization** — a best-effort VM configured above a safety-critical VM on the same pCPU; the simulation shows the safety deadline miss.
-- **cross-VM budget conflicts** — total guest RAM above host memory, or one host device claimed by two VMs.
-- **ordering mistakes** — `load` before `ram`, or `system` not first.
-- **deadline consequences** — a periodic workload simulation that shows the starvation before boot.
-- **regressions in CI** — compare a config change against the host manifest before it ships.
-
-QVM Guard is not a runtime validator and does not replace `qvm`. It is the pre-flight check that makes the `qvm` boot more likely to succeed and the resulting system more likely to meet its deadlines.
+`qvm dryrun` initializes one VM and exits. [`examples/dryrun-contrast/`](examples/dryrun-contrast/) contains three files that each lint clean on their own. Together they produce QVM004 (pCPU 0 shared with different priorities), QVM009 twice (the same host physical range and the same host interrupt vector are passed to two VMs), and QVM028 (one backing file used by two emulated vdevs).
 
 ## Commands
 
 ```bash
-# Generate a starter host manifest from the local machine
-qvm-guard host --out host.json
-
-# Validate one file or a directory of .qvmconf files
-qvm-guard lint examples/mixed-criticality \
-  --host examples/mixed-criticality/host.json \
-  --root examples/mixed-criticality
-
-# Machine-readable output for CI
-qvm-guard lint ... --format json
-
-# SARIF for GitHub Code Scanning / GitLab annotations
-qvm-guard lint ... --format sarif > qvm-guard.sarif
-
-# Static HTML topology + scheduling report
-qvm-guard report ... --workloads examples/mixed-criticality/workloads.json --html report.html
-
-# Deadline simulation only
-qvm-guard simulate examples/mixed-criticality \
-  --host examples/mixed-criticality/host.json \
-  --workloads examples/mixed-criticality/workloads.json
-
-# Normalize and repair deterministic issues, write a diff
-qvm-guard fix ... --out fixed/
+qvm-guard host --out host.json                  # starter host manifest
+qvm-guard lint configs/ --host host.json        # text findings
+qvm-guard lint configs/ --format json           # machine-readable
+qvm-guard lint configs/ --format sarif > qvm-guard.sarif
+qvm-guard report configs/ --host host.json --workloads workloads.json --html report.html
+qvm-guard simulate configs/ --host host.json --workloads workloads.json
+qvm-guard fix configs/ --host host.json --out fixed/
 ```
 
-Exit codes: `0` clean/info, `1` warnings, `2` errors/critical or missed deadlines (for `simulate`). `--host` is optional; without it QVM Guard synthesizes a host from the local CPU count and `/proc/meminfo`, and skips device-specific checks. `--root` enables guest-image existence checks.
+Exit codes: `0` clean/info, `1` warnings, `2` errors/critical; `simulate` returns 2 for safety-critical misses. `--host` is optional (a synthetic host is derived from the local machine); `--root` enables guest-image existence checks.
 
 ## Rules
 
 | ID | Severity | Rule |
 |---|---|---|
-| QVM001 | error | `system` must be present and the first entry |
-| QVM002 | error | `ram`/`rom` must appear before `load` |
+| QVM001 | error | `system` must be present and first |
+| QVM002 | error | `ram`/`rom` before `load` |
 | QVM003 | warning | vCPU count exceeds host pCPU count |
-| QVM004 | critical/warning | multiple vCPUs share a pCPU (critical if priorities differ) |
+| QVM004 | critical/warning | vCPUs share a pCPU; critical for unsafe priority order or without a `criticality` map |
 | QVM005 | error | undefined cluster or out-of-range runmask |
-| QVM006 | error | scheduling priority outside 1–255 |
-| QVM007 | error | guest RAM/ROM/reserve overlap inside one VM |
-| QVM008 | error | total guest RAM exceeds host memory |
-| QVM009 | critical | a host device is passed through to multiple VMs |
-| QVM010 | warning | a host device is used twice inside one VM |
-| QVM011 | error | overlapping vdev MMIO regions inside one VM |
+| QVM006 | error | priority outside 1–255 |
+| QVM007 | error | guest memory regions overlap inside one VM |
+| QVM008 | error | guest RAM exceeds host budget (after `reserve_bytes`) |
+| QVM009 | critical | host range, PCI function, interrupt vector, or device ID passed to multiple VMs |
+| QVM010 | warning | pass-through resource duplicated inside one VM |
+| QVM011 | error | vdev MMIO regions overlap inside one VM |
 | QVM012 | error | `intr` references an undefined controller |
 | QVM013 | warning | guest image path does not exist |
 | QVM014 | warning | duplicate vdev name |
 | QVM015 | info | unknown vdev type (checks skipped) |
 | QVM016 | info | no `cpu` entries; qvm creates one vCPU |
 | QVM017 | warning | floating vCPUs exceed host pCPUs |
-| QVM018 | warning | hostdev not present in the host manifest |
+| QVM018 | warning | hostdev missing from the host manifest |
 | QVM019 | error | duplicate VM name across files |
 | QVM020 | error | duplicate `name` option in one vdev |
 | QVM021 | error | parser error |
-| QVM022 | warning | repeated option is shadowed in the same context (last write wins) |
-| QVM023 | error | forward interrupt reference in a single-pass file |
-| QVM024 | error | x86-only vdev used on an ARM host |
-| QVM025 | error | ARM-only vdev used on an x86 host |
-| QVM026 | warning | unresolved `$env{}` / `$asinfo{}` substitution |
+| QVM022 | warning | repeated option in one context; QVM Guard assumes the last value wins |
+| QVM023 | error | `intr` references a controller declared later |
+| QVM024 | error | x86-only vdev on an ARM host |
+| QVM025 | error | ARM-only vdev on an x86 host |
+| QVM026 | warning | unresolved `$env{}` / `$asinfo_start{}` / `$asinfo_length{}` |
 | QVM027 | error | malformed numeric value |
+| QVM028 | warning | two VMs use the same host file as an emulated vdev backend |
 
-The full rationale and doc mapping are in [`docs/evidence.md`](docs/evidence.md) and [`docs/design.md`](docs/design.md). Common questions are answered in [`docs/faq.md`](docs/faq.md).
+The rule-by-rule QNX mapping is in [`docs/evidence.md`](docs/evidence.md); architecture notes are in [`docs/design.md`](docs/design.md).
 
 ## QNX 8.0 fidelity
 
-These are the details a QNX engineer will check first:
+- **Pass-through is real assignment, not a vdev.** `pass loc mem:region,length,flags[=host]`, `pass loc pci:…`, and `pass intr guest[,u][=host_vector]` are parsed and modeled. QVM009 flags overlapping host ranges and duplicate host vectors across VMs. A shared `vdev … hostdev` is an emulated backend file, so it produces QVM028 (warning), not a fake “passthrough” error. Read-only `<path` sharing is accepted.
+- **Radix:** a bare address is hexadecimal, a bare length is decimal; `0x`/`0d` override either. Malformed numbers are QVM027.
+- **Declaration order:** `ram`/`rom` must precede `load`, and an `intr` controller should be declared before the device that references it (QVM023). This is checked as ordering, not as a claim about qvm's parser implementation.
+- **Repeated options:** QVM Guard assumes the last scalar value in a context wins and warns (QVM022), rather than silently choosing.
+- **Substitutions:** `$env{var}`, `$asinfo_start{name}`, and `$asinfo_length{name}` are resolved from the environment or `host.json`; unresolved tokens are QVM026.
+- **Architecture:** x86-only vdevs (`8259`, `ioapic`, `hpet`, `mc146818`, `pckeyboard`) on ARM and ARM-only vdevs (`gic`, `pl011`) on x86 are errors.
+- **Host budget:** `reserve_bytes` in `host.json` is subtracted before QVM008 and the fixer trims RAM in MiB-aligned steps. The synthetic host reserves 1 GiB.
 
-- **Default radix:** a bare memory *address* is hexadecimal; a bare *length* is decimal. `0x` and `0d` override either default. `qvm-guard` parses `ram 1000,2000` as address `0x1000`, length `2000`, and reports malformed numbers as QVM027 instead of silently dropping the region.
-- **Single-pass ordering:** `ram`/`rom` must appear before `load`, and a `vdev` must be declared before another vdev references it in `intr`. QVM002 and QVM023 cover both.
-- **Context last-write-wins:** repeated scalar options in one context silently shadow earlier ones. QVM022 warns and reports the line that will win (for example, `cpu sched 8 sched 6` ends at priority 6).
-- **Textual substitutions:** `$env{var}`, `$asinfo_start{name}`, and `$asinfo_length{name}` are resolved from the environment or `host.json`; unresolved tokens are preserved and reported as QVM026.
-- **Architecture checks:** with `arch` in `host.json`, x86-only vdevs (`8259`, `ioapic`, `apic`, `hpet`, …) on an ARM host and ARM-only vdevs (`gic`, `pl011`) on an x86 host are errors.
-
-## Why not just `qvm dryrun`?
-
-`qvm dryrun` validates **one VM configuration** and exits before launching the guest. It cannot see a cross-VM collision: three separate `.qvmconf` files can each be individually valid while together they claim the same pCPU or host device.
-
-[`examples/dryrun-contrast/`](examples/dryrun-contrast/) is a minimal proof:
-
-- each file lints clean on its own;
-- the combined system reports QVM004 (two VMs on pCPU 0 with different priorities) and QVM009 (two VMs claim `/dev/qvmdisk0`);
-- the combined system also reports QVM003 (three vCPUs on a two-pCPU host).
-
-That is the gap QVM Guard exists to fill. If you have a QNX Hypervisor host, `qnx/validate-with-qvm.sh` can produce the per-VM `dryrun` half of the comparison; the system-level half is QVM Guard.
-
-## How it works
-
-![QVM Guard architecture](docs/architecture.png)
-
-- The parser is context-aware: `system`, `cpu`, `vdev`, and `pass` establish contexts; repeated options follow QNX's last-wins rules; unknown options are preserved. It applies QNX's default-radix rules (addresses hex, lengths decimal), resolves textual substitutions, and tracks source lines for every directive.
-- The host manifest models pCPUs, clusters, memory, devices, architecture, `asinfo` values, and an optional safety/best-effort `criticality` map. The sample manifest is synthetic; in a real system these come from the BSP/startup and hardware design.
-- Rules are pure functions over the model, so they are easy to test and extend.
-- The scheduler is a small discrete-event simulator over the same model; it turns a config into a timeline and deadline-miss statistics.
-- The SARIF formatter maps findings to GitHub/GitLab code-scanning annotations without a second rule engine.
-
-## QNX evidence
-
-QVM Guard is a host-side tool that reads QNX Hypervisor 8.0 configuration syntax. It encodes the semantics documented in:
-
-- [VM configuration syntax](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/config/qvm_syntax.html)
-- [vCPUs and hypervisor performance](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/perform/vcpu.html)
-- [`cpu` option](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/vm/cpu.html)
-- [`ram` option](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/vm/ram.html)
-- [VM configuration file example](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/config/qvm_file.html)
-- [`qvm-check`](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/utils/qvm-check.html)
-
-QNX's own documented VM configuration example is included as a compatibility fixture in [`examples/qnx-docs/`](examples/qnx-docs/). QVM Guard parses it and produces no critical, error, or warning findings.
-
-If you have a QNX Hypervisor host, `qnx/validate-with-qvm.sh` appends `dryrun` to a config and runs `qvm` to validate it. See [`qnx/README.md`](qnx/README.md).
-
-## Codelab
-
-[`codelab/README.md`](codelab/README.md) walks through catching the mixed-criticality bug in about 10 minutes. A [Google Colab notebook](codelab/QVM_Guard_Colab.ipynb) is included for a zero-install run.
+QNX's documented VM configuration example is a compatibility fixture in [`examples/qnx-docs/`](examples/qnx-docs/); it lints with no critical, error, or warning findings.
 
 ## Verification
 
@@ -242,21 +146,23 @@ python3 -m unittest discover -s tests -v
 make fuzz
 ```
 
-- **48 tests** cover the parser, rules, scheduling simulation, affinity/migration, MMIO overlap, CLI, fixer, host manifest, fixed reference config, QNX's documented configuration example, and the `qvm dryrun` contrast.
-- **1-to-1 rule matrix:** every rule (`QVM001` … `QVM027`) has a minimal failing fixture and a minimal passing fixture in `tests/test_rule_matrix.py`.
-- **Fuzzing:** `scripts/fuzz.py` ran **1,000,000** parser inputs and **10,000** model inputs with **0 crashes** (fixed seed, 81.9 s).
-- **SARIF:** `qvm-guard lint --format sarif` emits SARIF 2.1.0 with file/line locations for GitHub Code Scanning or GitLab CI annotations.
+- **58 tests** cover the parser, pass-through model, 28-rule matrix, scheduling, affinity/migration, fixer, CLI, host manifest, QNX's documented example, and the dryrun contrast.
+- **Every rule** QVM001–QVM028 has a minimal failing and passing fixture in `tests/test_rule_matrix.py`.
+- **Fuzzing:** fixed-seed runs over 1,000,000 parser inputs and 10,000 model inputs with 0 crashes.
+- **SARIF 2.1.0** output works with GitHub Code Scanning and other SARIF consumers.
 
-The exact commands and observed output are in [`docs/verification.md`](docs/verification.md).
+Observed commands and outputs are in [`docs/verification.md`](docs/verification.md).
 
-## Status
+## Runtime evidence and status
 
-Working v1.0 for the QNX Global Hackathon 2026.
+QVM Guard is a host-side analyzer. The static lint, report, fixer, and scheduler need no QNX runtime, and the demo does not boot a guest.
+
+We do **not** claim a `qvm` run. This development host has no `vmx`/`svm` flag and no `/dev/kvm`, so QNX Hypervisor cannot run on it; a QNX SDP 8.0 license was obtained, but the SDP/hosted-runtime step is not part of the submitted evidence. `qnx/runtime/` documents both the Colab QNX-boot path and the KVM/board path, and `qnx/validate-with-qvm.sh` is provided for a real hypervisor-capable host. No `qvm` transcript is fabricated.
 
 - Category: **Developer Tooling & Host Tools**
 - Bonus target: **Best Codelab / Tutorial**
-- The interactive Studio UI is the next layer; the CLI, report, simulator, and fix engine are complete.
+- License: MIT
 
-## License
+## Codelab
 
-MIT
+[`codelab/README.md`](codelab/README.md) walks through the priority-inversion failure and both fixes in about 10 minutes. A [Google Colab notebook](codelab/QVM_Guard_Colab.ipynb) runs the analyzer with no local install.

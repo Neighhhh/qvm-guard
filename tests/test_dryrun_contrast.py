@@ -34,6 +34,7 @@ class DryrunContrastTests(unittest.TestCase):
         rules = {finding.rule_id for finding in lint(system)}
         self.assertIn("QVM004", rules)
         self.assertIn("QVM009", rules)
+        self.assertIn("QVM028", rules)
 
 
 if __name__ == "__main__":

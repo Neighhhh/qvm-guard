@@ -44,7 +44,7 @@ TOKENS = [
     "gic",
     "myioapic:4",
     "pci:0:1",
-    "/dev/qvmdisk0",
+    "/dev/hd1t178",
     "/vm/images/a.ifs",
     "$env{QVM_FUZZ}",
     "$asinfo_start{ram}",

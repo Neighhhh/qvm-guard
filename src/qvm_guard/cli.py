@@ -90,6 +90,8 @@ def _cmd_simulate(args) -> int:
         print(json.dumps(simulation.to_dict(), indent=2))
     else:
         print(render_simulation_text(simulation))
+    if system.host.criticality:
+        return 2 if simulation.safety_missed else 0
     return 2 if simulation.total_missed else 0
 
 
@@ -214,7 +216,7 @@ def build_parser() -> argparse.ArgumentParser:
     simulate_parser.add_argument("--format", choices=("text", "json"), default="text")
     simulate_parser.set_defaults(func=_cmd_simulate)
 
-    fix_parser = subparsers.add_parser("fix", help="write normalized, repaired configs and a diff")
+    fix_parser = subparsers.add_parser("fix", help="write repaired configs and a minimal diff")
     fix_parser.add_argument("paths", nargs="+", help=".qvmconf files or directories")
     fix_parser.add_argument("--host", help="host resource manifest (JSON)")
     fix_parser.add_argument("--root", help="root directory for guest image checks")
@@ -232,7 +234,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="mixed",
         help="mixed = pinned priority conflict; affinity = multi-pCPU migration conflict",
     )
-    demo_parser.add_argument("--out", default="qvm-guard-demo", help="output directory")
+    demo_parser.add_argument("--out", default="demo-out", help="output directory")
     demo_parser.set_defaults(func=_cmd_demo)
 
     return parser

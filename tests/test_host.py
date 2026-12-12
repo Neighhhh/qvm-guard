@@ -21,11 +21,13 @@ class HostManifestTests(unittest.TestCase):
             payload = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(payload["pcpus"], generated.pcpus)
             self.assertGreater(payload["memory_bytes"], 0)
+            self.assertGreater(payload["reserve_bytes"], 0)
             self.assertTrue(payload["clusters"])
 
             loaded = load_host(path)
             self.assertEqual(loaded.pcpus, generated.pcpus)
             self.assertEqual(loaded.memory_bytes, generated.memory_bytes)
+            self.assertEqual(loaded.reserve_bytes, generated.reserve_bytes)
             self.assertEqual(loaded.clusters, generated.clusters)
 
 

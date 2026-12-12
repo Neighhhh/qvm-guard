@@ -5,6 +5,7 @@ import io
 import json
 import sys
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -36,7 +37,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 2)
         payload = json.loads(output.getvalue())
         self.assertEqual(payload["tool"], "qvm-guard")
-        self.assertEqual(payload["summary"]["critical"], 2)
+        self.assertEqual(payload["summary"]["critical"], 1)
         self.assertTrue(payload["findings"])
 
     def test_lint_sarif(self) -> None:
@@ -103,6 +104,94 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         payload = json.loads(output.getvalue())
         self.assertEqual(payload["summary"]["missed"], 0)
+
+    def test_best_effort_miss_does_not_fail_simulate(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "safety.qvmconf").write_text(
+                textwrap.dedent(
+                    """
+                    system safety-vm
+                    ram 0,1G
+                    cpu cluster _cpu-0 sched 20
+                    """
+                ),
+                encoding="utf-8",
+            )
+            (root / "best.qvmconf").write_text(
+                textwrap.dedent(
+                    """
+                    system best-vm
+                    ram 0,1G
+                    cpu cluster _cpu-0 sched 10
+                    """
+                ),
+                encoding="utf-8",
+            )
+            (root / "host.json").write_text(
+                json.dumps(
+                    {
+                        "host": "best-effort-test",
+                        "pcpus": 1,
+                        "memory_bytes": 8 * 1024**3,
+                        "reserve_bytes": 0,
+                        "clusters": {"_cpu-0": [0]},
+                        "criticality": {
+                            "safety-vm": "safety",
+                            "best-vm": "best-effort",
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (root / "workloads.json").write_text(
+                json.dumps(
+                    {
+                        "horizon_us": 1000,
+                        "vms": {
+                            "safety-vm": {
+                                "vcpus": {
+                                    "0": {
+                                        "period_us": 1000,
+                                        "exec_us": 100,
+                                        "deadline_us": 500,
+                                    }
+                                }
+                            },
+                            "best-vm": {
+                                "vcpus": {
+                                    "0": {
+                                        "period_us": 1000,
+                                        "exec_us": 900,
+                                        "deadline_us": 500,
+                                    }
+                                }
+                            },
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                code = main(
+                    [
+                        "simulate",
+                        str(root),
+                        "--host",
+                        str(root / "host.json"),
+                        "--workloads",
+                        str(root / "workloads.json"),
+                        "--format",
+                        "json",
+                    ]
+                )
+
+        self.assertEqual(code, 0)
+        payload = json.loads(output.getvalue())
+        self.assertGreater(payload["summary"]["missed"], 0)
+        self.assertEqual(payload["summary"]["safety_missed"], 0)
 
     def test_report_with_workloads_includes_simulation(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

@@ -20,6 +20,7 @@ class Workload:
     priority: int
     affinity: list[int]
     policy: str | None = None
+    criticality: str | None = None
 
     def label(self) -> str:
         return f"{self.vm}/vCPU{self.vcpu}"
@@ -35,6 +36,7 @@ class Job:
     completed_at: int | None = None
     missed: bool = False
     last_pcpu: int | None = None
+    last_run: int | None = None
 
 
 @dataclass
@@ -61,12 +63,15 @@ class TaskStats:
     vcpu: int
     pcpu: int | None
     affinity: list[int]
+    criticality: str | None
     priority: int
     period_us: int
     exec_us: int
     deadline_us: int
     jobs: int
-    completed: int
+    on_time: int
+    late: int
+    unfinished: int
     missed: int
     runtime_us: int
     max_response_us: int
@@ -77,12 +82,15 @@ class TaskStats:
             "vcpu": self.vcpu,
             "pcpu": self.pcpu,
             "affinity": self.affinity,
+            "criticality": self.criticality,
             "priority": self.priority,
             "period_us": self.period_us,
             "exec_us": self.exec_us,
             "deadline_us": self.deadline_us,
             "jobs": self.jobs,
-            "completed": self.completed,
+            "on_time": self.on_time,
+            "late": self.late,
+            "unfinished": self.unfinished,
             "missed": self.missed,
             "runtime_us": self.runtime_us,
             "max_response_us": self.max_response_us,
@@ -119,6 +127,10 @@ class SimulationResult:
     def missed_tasks(self) -> list[TaskStats]:
         return [task for task in self.tasks if task.missed]
 
+    @property
+    def safety_missed(self) -> int:
+        return sum(task.missed for task in self.tasks if task.criticality == "safety")
+
     def to_dict(self) -> dict:
         return {
             "horizon_us": self.horizon_us,
@@ -129,6 +141,7 @@ class SimulationResult:
                 "modeled": len(self.tasks),
                 "unmodeled": 0,
                 "missed": self.total_missed,
+                "safety_missed": self.safety_missed,
                 "missed_tasks": len(self.missed_tasks),
             },
         }
@@ -186,6 +199,7 @@ def load_workloads(path: Path, system: HypervisorSystem) -> tuple[list[Workload]
                     priority=vcpu.priority if vcpu.priority is not None else DEFAULT_PRIORITY,
                     affinity=affinity,
                     policy=vcpu.policy,
+                    criticality=system.host.criticality.get(vm.name),
                 )
             )
 
@@ -243,7 +257,29 @@ def simulate(system: HypervisorSystem, workloads: list[Workload], horizon_us: in
             for job in jobs
             if job.release <= time and job.remaining > 0 and job.completed_at is None
         ]
-        ready.sort(key=lambda item: (-item.workload.priority, item.release, item.job_id))
+        ready.sort(key=lambda item: -item.workload.priority)
+
+        ordered: list[Job] = []
+        index = 0
+        while index < len(ready):
+            priority = ready[index].workload.priority
+            group = [job for job in ready if job.workload.priority == priority]
+            if any((job.workload.policy or "").lower().startswith("r") for job in group):
+                # Round-robin is approximated by least-recently-run among ready
+                # equal-priority vCPUs. A vCPU with policy 'r' therefore cannot
+                # monopolise the pCPU for the whole tick sequence.
+                group.sort(
+                    key=lambda item: (
+                        item.last_run if item.last_run is not None else -1,
+                        item.release,
+                        item.job_id,
+                    )
+                )
+            else:
+                group.sort(key=lambda item: (item.release, item.job_id))
+            ordered.extend(group)
+            index += len(group)
+        ready = ordered
 
         free_pcpus = set(range(system.host.pcpus))
         for job in ready:
@@ -256,6 +292,7 @@ def simulate(system: HypervisorSystem, workloads: list[Workload], horizon_us: in
             _append_segment(segments, pcpu, time, job.workload)
             job.remaining -= 1
             job.last_pcpu = pcpu
+            job.last_run = time
             if job.remaining == 0:
                 job.completed_at = time + 1
 
@@ -273,7 +310,22 @@ def simulate(system: HypervisorSystem, workloads: list[Workload], horizon_us: in
             for segment in segments
             if segment.vm == workload.vm and segment.vcpu == workload.vcpu
         )
-        completed = [job for job in task_jobs if job.completed_at is not None]
+        on_time = [
+            job
+            for job in task_jobs
+            if job.completed_at is not None and job.completed_at <= job.deadline
+        ]
+        late = [
+            job
+            for job in task_jobs
+            if job.completed_at is not None and job.completed_at > job.deadline
+        ]
+        unfinished = [
+            job
+            for job in task_jobs
+            if job.completed_at is None and job.missed
+        ]
+        missed = late + unfinished
         max_response = 0
         for job in task_jobs:
             if job.completed_at is not None:
@@ -287,13 +339,16 @@ def simulate(system: HypervisorSystem, workloads: list[Workload], horizon_us: in
                 vcpu=workload.vcpu,
                 pcpu=workload.affinity[0] if len(workload.affinity) == 1 else None,
                 affinity=workload.affinity,
+                criticality=workload.criticality,
                 priority=workload.priority,
                 period_us=workload.period_us,
                 exec_us=workload.exec_us,
                 deadline_us=workload.deadline_us,
                 jobs=len(task_jobs),
-                completed=len(completed),
-                missed=sum(1 for job in task_jobs if job.missed),
+                on_time=len(on_time),
+                late=len(late),
+                unfinished=len(unfinished),
+                missed=len(missed),
                 runtime_us=runtime,
                 max_response_us=max_response,
             )
@@ -342,10 +397,23 @@ def render_text(result: SimulationResult) -> str:
                 if task.pcpu is not None
                 else "affinity " + ",".join(str(pcpu) for pcpu in task.affinity)
             )
+            tag = " [safety]" if task.criticality == "safety" else ""
+            detail = (
+                f" ({task.late} late, {task.unfinished} unfinished)"
+                if task.missed
+                else ""
+            )
             lines.append(
-                f"    {task.vm}/vCPU{task.vcpu}  prio {task.priority}  {affinity}  "
+                f"    {task.vm}/vCPU{task.vcpu}{tag}  prio {task.priority}  {affinity}  "
                 f"{task.exec_us}/{task.period_us}us  "
-                f"{task.missed}/{task.jobs} job(s) missed"
+                f"{task.missed}/{task.jobs} job(s) missed{detail}"
+            )
+
+        if result.safety_missed:
+            lines.append(f"  Safety-critical misses: {result.safety_missed}")
+        else:
+            lines.append(
+                f"  No safety-critical misses; {result.total_missed} best-effort job(s) missed."
             )
     elif active:
         lines.append("  No deadline misses in the modeled horizon.")
@@ -353,7 +421,7 @@ def render_text(result: SimulationResult) -> str:
     lines.append("")
     lines.append(
         "  Model: global fixed-priority preemptive vCPU scheduling with affinity; "
-        "same-priority FIFO; no interrupts, host threads, cache effects, context-switch cost, "
-        "or guest scheduler."
+        "same-priority FIFO, or least-recently-run round-robin when the vCPU policy is 'r'; "
+        "no interrupts, host threads, cache effects, context-switch cost, or guest scheduler."
     )
     return "\n".join(lines)

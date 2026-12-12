@@ -9,5 +9,5 @@ cpu cluster _cpu-0-1 sched 12
 cpu cluster _cpu-0-1 sched 11
 
 vdev virtio-blk
-    hostdev /dev/qvmdisk0
+    hostdev /dev/hd1t178
     name infotainment-disk

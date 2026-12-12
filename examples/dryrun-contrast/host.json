@@ -8,16 +8,17 @@
   },
   "pcpus": 2,
   "memory_bytes": 8589934592,
+  "reserve_bytes": 1073741824,
   "clusters": {
     "_cpu-0": [0],
     "_cpu-1": [1]
   },
   "devices": {
-    "/dev/qvmdisk0": {
+    "/dev/hd1t178": {
       "type": "block",
       "description": "shared disk"
     },
-    "/dev/qvmdisk1": {
+    "/dev/hd1t179": {
       "type": "block",
       "description": "free disk"
     }

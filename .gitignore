@@ -12,3 +12,5 @@ qvm-guard-demo/
 qvm-guard-fixed/
 qvm-guard-report.html
 *.qvmconf.bak
+
+docs/report*.html

@@ -21,7 +21,7 @@ def lint_body(body: str):
         return lint(build_system([path], load_host(None)))
 
 
-class SinglePassTests(unittest.TestCase):
+class OrderingTests(unittest.TestCase):
     def test_shadowed_sched_warns_and_last_wins(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "shadow.qvmconf"

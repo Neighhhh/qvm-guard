@@ -6,7 +6,7 @@ from pathlib import Path
 
 from .host import Host
 from .parser import Context, Directive, ParsedFile, parse_file
-from .util import parse_address, parse_int, parse_int_list, parse_range, resolve_arg
+from .util import parse_address, parse_int, parse_int_list, parse_length, parse_range, resolve_arg
 
 
 @dataclass
@@ -20,6 +20,8 @@ class VCPU:
     partition: str | None = None
     source: Path | None = None
     line: int | None = None
+    directive: Directive | None = None
+    directives: list[Directive] = field(default_factory=list)
 
     def pcpus(self, host: Host) -> set[int]:
         if self.runmask is not None:
@@ -89,12 +91,29 @@ class VDev:
 
 
 @dataclass
+class PassLoc:
+    kind: str  # mem, io, pci, devid, unknown
+    raw: str
+    guest_start: int | None = None
+    length: int | None = None
+    host_start: int | None = None
+    guest_bdf: str | None = None
+    host_bdf: str | None = None
+
+
+@dataclass
 class Passthrough:
-    type: str
-    hostdev: str | None
+    blob_type: str | None
+    spec: str | None
+    loc: PassLoc | None
+    intr: str | None
+    host_vector: int | None
+    devid: str | None
+    sched: int | None
     name: str | None
     source: Path
     line: int
+    directives: list[Directive] = field(default_factory=list)
 
 
 @dataclass
@@ -207,11 +226,86 @@ def _parse_loc(raw: str | None) -> tuple[tuple[int, int] | None, str | None]:
         return None, raw
 
 
+def _parse_pass_loc(raw: str) -> PassLoc:
+    guest, separator, host = raw.partition("=")
+    guest = guest.strip()
+    host = host.strip() if separator else None
+
+    if guest.startswith("pci:"):
+        guest_bdf = guest[4:].strip()
+        if host and host.startswith("pci:"):
+            host_bdf = host[4:].strip()
+        elif host:
+            host_bdf = host
+        else:
+            host_bdf = guest_bdf
+        return PassLoc("pci", raw, guest_bdf=guest_bdf, host_bdf=host_bdf)
+
+    if guest.startswith("devid:"):
+        return PassLoc("devid", raw)
+
+    if guest.startswith("mem:"):
+        kind = "mem"
+        body = guest[4:]
+    elif guest.startswith("io:"):
+        kind = "io"
+        body = guest[3:]
+    else:
+        kind = "mem"
+        body = guest
+
+    parts = [part.strip() for part in body.split(",")]
+    guest_start = None
+    length = None
+    if parts:
+        try:
+            guest_start = parse_address(parts[0])
+        except ValueError:
+            pass
+    if len(parts) >= 2:
+        try:
+            length = parse_length(parts[1])
+        except ValueError:
+            pass
+
+    host_start = None
+    if host:
+        try:
+            host_start = parse_address(host)
+        except ValueError:
+            pass
+
+    return PassLoc(
+        kind,
+        raw,
+        guest_start=guest_start,
+        length=length,
+        host_start=host_start,
+    )
+
+
+def _parse_pass_intr(raw: str) -> tuple[str | None, int | None]:
+    guest, separator, host = raw.partition("=")
+    guest = guest.strip()
+    if "," in guest:
+        guest = guest.split(",", 1)[0].strip()
+
+    host_vector = None
+    if separator:
+        try:
+            host_vector = parse_int(host.strip())
+        except ValueError:
+            host_vector = None
+    return guest or None, host_vector
+
+
 def _build_vcpu(vm: VM, index: str, cpu_directive: Directive | None, subdirectives: list[Directive], host: Host) -> VCPU:
     vcpu = VCPU(
         index=int(index),
         source=cpu_directive.file if cpu_directive else None,
         line=cpu_directive.line if cpu_directive else None,
+        directive=cpu_directive,
+        directives=subdirectives,
     )
 
     if cpu_directive and cpu_directive.args:
@@ -382,16 +476,73 @@ def _build_vm(parsed: ParsedFile, name: str, directives: list[Directive], host: 
 
     for index in sorted(pass_directives, key=lambda item: int(item)):
         directive = pass_directives[index]
-        passthrough_type = directive.args[0] if directive.args else "unknown"
-        hostdev = None
+        subdirectives = pass_sub.get(index, [])
+
+        blob_type = None
+        spec = None
+        loc = None
+        intr = None
+        host_vector = None
+        devid = None
+        sched = None
         name = None
-        for sub in pass_sub.get(index, []):
-            if sub.option == "hostdev" and sub.args:
-                hostdev = sub.args[0]
+
+        args = list(directive.args)
+        if args and args[0] in {"acpi", "fdt", "guest", "initrd", "data", "raw"}:
+            blob_type = args.pop(0)
+
+        # Support both indented options and the compact inline form:
+        #   pass loc mem:...,... intr 57
+        while args:
+            option = args.pop(0)
+            if option == "loc" and args:
+                loc = _parse_pass_loc(args.pop(0))
+            elif option == "intr" and args:
+                intr, host_vector = _parse_pass_intr(args.pop(0))
+            elif option == "devid" and args:
+                devid = args.pop(0)
+            elif option == "sched" and args:
+                try:
+                    sched = parse_int(args.pop(0))
+                except ValueError:
+                    sched = None
+            elif option == "name" and args:
+                name = args.pop(0)
+            elif spec is None:
+                spec = option
+
+        for sub in subdirectives:
+            if sub.option == "loc" and sub.args:
+                loc = _parse_pass_loc(" ".join(sub.args))
+            elif sub.option == "intr" and sub.args:
+                intr, host_vector = _parse_pass_intr(" ".join(sub.args))
+            elif sub.option == "devid" and sub.args:
+                devid = " ".join(sub.args)
+            elif sub.option == "sched" and sub.args:
+                try:
+                    sched = parse_int(sub.args[0])
+                except ValueError:
+                    sched = None
             elif sub.option == "name" and sub.args:
                 name = sub.args[0]
+
+        if spec and loc is None and spec.startswith(("mem:", "io:", "pci:", "devid:")):
+            loc = _parse_pass_loc(spec)
+
         vm.passthrough.append(
-            Passthrough(passthrough_type, hostdev, name, directive.file, directive.line)
+            Passthrough(
+                blob_type=blob_type,
+                spec=spec,
+                loc=loc,
+                intr=intr,
+                host_vector=host_vector,
+                devid=devid,
+                sched=sched,
+                name=name,
+                source=directive.file,
+                line=directive.line,
+                directives=subdirectives,
+            )
         )
 
     # Resolve auto-allocated RAM/ROM starts in source order.

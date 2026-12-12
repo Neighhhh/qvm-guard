@@ -16,8 +16,8 @@ RULE_TITLES = {
     "QVM006": "invalid scheduling priority",
     "QVM007": "guest memory regions overlap",
     "QVM008": "guest RAM exceeds host memory",
-    "QVM009": "host device claimed by multiple VMs",
-    "QVM010": "host device used more than once in one VM",
+    "QVM009": "host resource passed through to multiple VMs",
+    "QVM010": "host resource passed through more than once in one VM",
     "QVM011": "vdev MMIO regions overlap",
     "QVM012": "interrupt references an undefined controller",
     "QVM013": "guest image path does not exist",
@@ -30,11 +30,12 @@ RULE_TITLES = {
     "QVM020": "duplicate name option in one vdev",
     "QVM021": "parser error",
     "QVM022": "repeated option is shadowed in the same context",
-    "QVM023": "forward interrupt reference in a single-pass file",
+    "QVM023": "interrupt references a controller declared later",
     "QVM024": "x86-only vdev used on an ARM host",
     "QVM025": "ARM-only vdev used on an x86 host",
     "QVM026": "unresolved textual substitution",
     "QVM027": "malformed numeric value",
+    "QVM028": "shared host backing file for emulated vdevs",
 }
 
 SARIF_LEVEL = {

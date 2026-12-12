@@ -12,6 +12,7 @@ class Host:
     name: str
     pcpus: int
     memory_bytes: int
+    reserve_bytes: int = 0
     arch: str | None = None
     clusters: dict[str, list[int]] = field(default_factory=dict)
     devices: dict[str, dict] = field(default_factory=dict)
@@ -54,6 +55,7 @@ def _synthetic_host() -> Host:
         name="synthetic-host",
         pcpus=pcpus,
         memory_bytes=memory_bytes,
+        reserve_bytes=1 * 1024**3,
         arch=_normalize_arch(platform.machine()),
         clusters=clusters,
         devices={},
@@ -74,6 +76,7 @@ def write_host_manifest(path: Path) -> Host:
         "arch": host.arch,
         "pcpus": host.pcpus,
         "memory_bytes": host.memory_bytes,
+        "reserve_bytes": host.reserve_bytes,
         "clusters": host.clusters,
         "devices": host.devices,
         "asinfo": host.asinfo,
@@ -122,6 +125,7 @@ def load_host(path: Path | None) -> Host:
         name=str(data.get("host", path.stem)),
         pcpus=pcpus,
         memory_bytes=memory_bytes,
+        reserve_bytes=int(data.get("reserve_bytes", 0)),
         arch=_normalize_arch(data.get("arch")),
         clusters=clusters,
         devices=devices,

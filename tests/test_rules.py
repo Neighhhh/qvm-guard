@@ -26,8 +26,8 @@ class RuleTests(unittest.TestCase):
     def test_expected_rules_fire(self) -> None:
         self.assertIn("QVM004", self.by_rule)
         self.assertIn("QVM008", self.by_rule)
-        self.assertIn("QVM009", self.by_rule)
-        self.assertIn("QVM013", self.by_rule)
+        self.assertIn("QVM028", self.by_rule)
+        self.assertNotIn("QVM013", self.by_rule)
 
     def test_vcpu_conflict_is_critical(self) -> None:
         finding = self.by_rule["QVM004"][0]
@@ -39,16 +39,16 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(finding.severity, "error")
         self.assertIn("17.0 GiB", finding.message)
 
-    def test_hostdev_conflict_is_critical(self) -> None:
-        finding = self.by_rule["QVM009"][0]
-        self.assertEqual(finding.severity, "critical")
-        self.assertIn("/dev/qvmdisk0", finding.message)
+    def test_shared_backing_file_is_warning(self) -> None:
+        finding = self.by_rule["QVM028"][0]
+        self.assertEqual(finding.severity, "warning")
+        self.assertIn("/dev/hd1t178", finding.message)
 
     def test_summary_counts(self) -> None:
         summary = summarize(self.findings)
-        self.assertEqual(summary["critical"], 2)
+        self.assertEqual(summary["critical"], 1)
         self.assertEqual(summary["error"], 1)
-        self.assertEqual(summary["warning"], 3)
+        self.assertEqual(summary["warning"], 1)
 
 
 if __name__ == "__main__":

@@ -124,8 +124,13 @@ def _vm_to_dict(vm: VM, host) -> dict:
         ],
         "passthrough": [
             {
-                "type": passthrough.type,
-                "hostdev": passthrough.hostdev,
+                "blob_type": passthrough.blob_type,
+                "spec": passthrough.spec,
+                "loc": passthrough.loc.raw if passthrough.loc is not None else None,
+                "intr": passthrough.intr,
+                "host_vector": passthrough.host_vector,
+                "devid": passthrough.devid,
+                "sched": passthrough.sched,
                 "name": passthrough.name,
             }
             for passthrough in vm.passthrough
@@ -144,8 +149,14 @@ def render_json(system: HypervisorSystem, findings: list[Finding]) -> str:
             "name": system.host.name,
             "pcpus": system.host.pcpus,
             "memory_bytes": system.host.memory_bytes,
+            "reserve_bytes": system.host.reserve_bytes,
+            "guest_budget_bytes": max(
+                0, system.host.memory_bytes - system.host.reserve_bytes
+            ),
+            "arch": system.host.arch,
             "clusters": system.host.clusters,
             "devices": system.host.devices,
+            "criticality": system.host.criticality,
             "synthetic": system.host.synthetic,
         },
         "vms": [_vm_to_dict(vm, system.host) for vm in system.vms],
@@ -279,10 +290,12 @@ def _render_cpu_topology(system: HypervisorSystem) -> str:
 
 def _render_memory(system: HypervisorSystem) -> str:
     host_bytes = system.host.memory_bytes
+    reserve_bytes = system.host.reserve_bytes
+    budget = max(0, host_bytes - reserve_bytes)
     total_ram = sum(vm.ram_bytes for vm in system.vms)
     total_rom = sum(vm.rom_bytes for vm in system.vms)
-    ratio = (total_ram / host_bytes * 100) if host_bytes else 0
-    over = total_ram > host_bytes
+    ratio = (total_ram / budget * 100) if budget else 0
+    over = total_ram > budget
     fill_width = min(100, ratio)
 
     rows = "".join(
@@ -300,19 +313,25 @@ def _render_memory(system: HypervisorSystem) -> str:
     )
 
     over_label = (
-        f'<span class="badge critical">over by {_e(format_bytes(total_ram - host_bytes))}</span>'
+        f'<span class="badge critical">over by {_e(format_bytes(total_ram - budget))}</span>'
         if over
         else f'<span class="badge ok">{ratio:.0f}% used</span>'
+    )
+    reserve_note = (
+        f"Host {_e(format_bytes(host_bytes))} − {_e(format_bytes(reserve_bytes))} reserved "
+        f"= {_e(format_bytes(budget))} guest budget."
+        if reserve_bytes
+        else f"Host budget: {_e(format_bytes(budget))}."
     )
 
     return f"""
     <div class="memory">
       <div class="memory-head">
-        <span>Guest RAM: <strong>{_e(format_bytes(total_ram))}</strong> / {_e(format_bytes(host_bytes))}</span>
+        <span>Guest RAM: <strong>{_e(format_bytes(total_ram))}</strong> / {_e(format_bytes(budget))} budget</span>
         {over_label}
       </div>
       <div class="bar"><div class="fill {'over' if over else ''}" style="width:{fill_width:.1f}%"></div></div>
-      <div class="muted small">Guest ROM: {_e(format_bytes(total_rom))}</div>
+      <div class="muted small">{reserve_note} Guest ROM: {_e(format_bytes(total_rom))}</div>
     </div>
     <table>
       <thead><tr><th>VM</th><th>RAM</th><th>ROM</th><th>Regions</th><th>vCPUs</th><th>vdevs</th></tr></thead>
@@ -327,10 +346,6 @@ def _render_devices(system: HypervisorSystem) -> str:
         for vdev in vm.vdevs:
             if vdev.hostdev:
                 claims[vdev.hostdev].append((vm, vdev.display_name))
-        for passthrough in vm.passthrough:
-            if passthrough.hostdev:
-                claims[passthrough.hostdev].append((vm, passthrough.name or passthrough.type))
-
     device_paths = set(system.host.devices) | set(claims)
     if not device_paths:
         return '<div class="empty">No host devices are declared or claimed.</div>'
@@ -342,7 +357,7 @@ def _render_devices(system: HypervisorSystem) -> str:
         for vm, label in owners:
             by_vm[vm.name].append(label)
         if len(by_vm) > 1:
-            status = '<span class="badge critical">conflict</span>'
+            status = '<span class="badge warning">shared file</span>'
         elif len(by_vm) == 1:
             status = '<span class="badge ok">claimed</span>'
         else:
@@ -364,7 +379,7 @@ def _render_devices(system: HypervisorSystem) -> str:
 
     return f"""
     <table>
-      <thead><tr><th>Host device</th><th>Type</th><th>Claimed by</th><th>Status</th></tr></thead>
+      <thead><tr><th>Host path</th><th>Type</th><th>Used by</th><th>Status</th></tr></thead>
       <tbody>{''.join(rows)}</tbody>
     </table>
     """
@@ -399,10 +414,20 @@ def _render_simulation(system: HypervisorSystem, simulation: SimulationResult | 
 
     if missed:
         names = ", ".join(f"{task.vm}/vCPU{task.vcpu}" for task in missed_tasks)
+        late = sum(task.late for task in simulation.tasks)
+        unfinished = sum(task.unfinished for task in simulation.tasks)
+        safety_note = (
+            f" <b>{simulation.safety_missed} safety-critical "
+            f"{'miss' if simulation.safety_missed == 1 else 'misses'}.</b>"
+            if simulation.safety_missed
+            else " No safety-critical misses; the remaining failures are best-effort."
+        )
+        miss_label = "deadline miss" if missed == 1 else "deadline misses"
+        task_label = "task" if len(missed_tasks) == 1 else "tasks"
         callout = (
-            f'<div class="callout bad"><b>{missed} deadline miss(es)</b> across '
-            f"{len(missed_tasks)} task(s) in {horizon_ms:.0f} ms: {_e(names)}. "
-            "The lowest-priority vCPU may never finish a period.</div>"
+            f'<div class="callout bad"><b>{missed} {miss_label}</b> across '
+            f"{len(missed_tasks)} {task_label} in {horizon_ms:.0f} ms: {_e(names)} "
+            f"({late} late, {unfinished} unfinished).{safety_note}</div>"
         )
     else:
         callout = (
@@ -414,12 +439,13 @@ def _render_simulation(system: HypervisorSystem, simulation: SimulationResult | 
     gantt_rows: list[str] = []
     for pcpu in active:
         missed_here = sum(
-            1
+            task.missed
             for task in simulation.tasks
             if task.missed and pcpu.pcpu in task.affinity
         )
         badge = (
-            f'<span class="badge critical">{missed_here} miss</span>'
+            f'<span class="badge critical">{missed_here} '
+            f'{"miss" if missed_here == 1 else "misses"}</span>'
             if missed_here
             else f'<span class="badge {"ok" if pcpu.utilization < 1.0 else "warning"}">{pcpu.utilization * 100:.0f}%</span>'
         )
@@ -499,7 +525,9 @@ def _render_simulation(system: HypervisorSystem, simulation: SimulationResult | 
               <td>{task.period_us} us</td>
               <td>{task.exec_us} us</td>
               <td>{task.jobs}</td>
-              <td>{task.completed}</td>
+              <td>{task.on_time}</td>
+              <td>{task.late}</td>
+              <td>{task.unfinished}</td>
               <td>{task.missed}</td>
               <td>{utilization}</td>
               <td>{task.max_response_us} us</td>
@@ -512,7 +540,8 @@ def _render_simulation(system: HypervisorSystem, simulation: SimulationResult | 
         <table>
           <thead><tr>
             <th>VM</th><th>vCPU</th><th>pCPU</th><th>Prio</th>
-            <th>Period</th><th>Exec</th><th>Jobs</th><th>Done</th><th>Missed</th>
+            <th>Period</th><th>Exec</th><th>Jobs</th><th>On time</th><th>Late</th>
+            <th>Unfinished</th><th>Deadline misses</th>
             <th>Util</th><th>Max response</th>
           </tr></thead>
           <tbody>{''.join(rows)}</tbody>
@@ -536,9 +565,11 @@ def _render_simulation(system: HypervisorSystem, simulation: SimulationResult | 
     {legend}
     {table}
     <div class="sim-note">
-      Global fixed-priority preemptive vCPU model with affinity; same-priority jobs are FIFO.
-      It does not model interrupts, host threads, cache effects, context-switch cost, or the
-      guest scheduler. Use it to compare placements, not as a QNX timing guarantee.
+      Global fixed-priority preemptive vCPU model with affinity; same-priority jobs are FIFO,
+      unless a vCPU requests round-robin ('r'), in which case the least-recently-run ready
+      vCPU is chosen. It does not model interrupts, host threads, cache effects,
+      context-switch cost, or the guest scheduler. Use it to compare placements, not as a
+      QNX timing guarantee.
     </div>
     {affinity_note}
     """
@@ -685,7 +716,7 @@ def render_html(
   <h2>Memory budget</h2>
   {_render_memory(system)}
 
-  <h2>Host devices</h2>
+  <h2>Host paths and vdev backends</h2>
   {_render_devices(system)}
 
   <footer>

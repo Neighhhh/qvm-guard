@@ -2,12 +2,13 @@
 
 ## Problem
 
-A QNX Hypervisor system is assembled from multiple hand-written `.qvmconf` files. The configuration is effectively a description of virtual hardware: vCPUs, RAM/ROM regions, vdevs, interrupts, PCI passthrough, and host device assignments. A mistake can be valid syntax but still produce a system that boots and then misbehaves:
+A QNX Hypervisor system is assembled from multiple hand-written `.qvmconf` files. The configuration is effectively a description of virtual hardware: vCPUs, RAM/ROM regions, vdevs, interrupts, PCI/host pass-through, and host backing paths. A mistake can be valid syntax but still produce a system that boots and then misbehaves:
 
 - Two vCPUs pinned to the same pCPU, especially with different priorities.
 - More vCPUs than pCPUs, causing guest exits and unpredictable latency.
 - Total guest RAM above host memory.
-- The same host device passed through to two VMs.
+- The same host physical range, PCI function, or interrupt vector passed through to two VMs.
+- The same host file used as the backing store for emulated vdevs in two VMs.
 - Overlapping MMIO regions inside a VM.
 - A vdev interrupt referring to a missing IOAPIC/vGIC.
 - `load` before `ram`, or `system` not first.
@@ -60,7 +61,7 @@ and the timeline can be tested independently.
 - Tokens are whitespace-separated; quoted strings are preserved as one argument.
 - Options can establish contexts (`system`, `cpu`, `vdev`, `pass`).
 - A directive stores its context path, option name, arguments, source file, and line number.
-- Repeated options in a context are preserved in order; the model applies "last wins" where QNX does.
+- Repeated options in a context are preserved in order; the model assumes the last scalar value wins and QVM022 makes that assumption visible.
 - Unknown options are preserved and reported as `QVM015` warnings.
 
 ### Resource model
@@ -69,8 +70,9 @@ Host manifest (`host.json`):
 
 - `pcpus`: number of physical CPUs.
 - `clusters`: map of cluster name to pCPU list.
-- `memory_bytes`: host RAM budget.
-- `devices`: host devices available for passthrough (`/dev/qvmdisk0`, `/dev/vdevpeers/vp0`, etc.).
+- `memory_bytes`: host RAM.
+- `reserve_bytes`: RAM reserved for the host; the guest budget is `memory_bytes - reserve_bytes`.
+- `devices`: host paths available to vdevs (`/dev/hd1t178`, `/dev/vdevpeers/vp0`, etc.).
 - `arch`: `x86_64` or `aarch64`, used for architecture-vdev checks.
 - `asinfo`: optional `$asinfo_start{name}` / `$asinfo_length{name}` values.
 - `criticality`: optional VM-name to `safety` / `best-effort` map; the fixer keeps safety vCPUs when resolving a shared-pCPU conflict.
@@ -81,7 +83,8 @@ VM model:
 - vCPUs: cluster/runmask, pCPU set, scheduling priority/policy.
 - Memory: RAM/ROM/reserve ranges in guest-physical address space.
 - vdevs: type, name, `loc`, `intr`, `hostdev`, `peer`, `reg`.
-- Passthrough: host device claims.
+- Pass-through: real `pass loc mem:/pci:`, `pass intr`, and `devid` claims.
+- Host backends: `vdev hostdev` paths used by emulated devices.
 
 ### Scheduling simulator
 
@@ -93,7 +96,7 @@ VM model:
   "vms": {
     "infotainment-vm": {
       "vcpus": {
-        "0": {"period_us": 1000, "exec_us": 400, "deadline_us": 1000}
+        "0": {"period_us": 1000, "exec_us": 350, "deadline_us": 1000}
       }
     }
   }
@@ -110,18 +113,21 @@ The simulator models a periodic job per vCPU: release at `period` multiples,
 `exec_us` budget, deadline `release + deadline_us`. At each microsecond it assigns
 ready vCPUs to free pCPUs globally:
 
-- highest priority first; FIFO within equal priority;
+- highest priority first; FIFO within equal priority by default;
+- a vCPU with policy `r` uses least-recently-run round-robin among ready equals;
 - at most one vCPU per pCPU per tick;
 - a vCPU stays on its previous pCPU when that pCPU is free and in its affinity,
   otherwise it may migrate to another allowed pCPU;
 - if no pCPU in its affinity is free, the job waits.
 
-It emits merged timeline segments and per-task statistics (jobs, completed, missed,
-runtime, max response). This is what makes the affinity-starvation case visible:
+It emits merged timeline segments and per-task statistics (jobs, on-time, late,
+unfinished, deadline misses, runtime, max response). A job that completes after
+its deadline is late; one that never completes in the horizon is unfinished. This is what makes the affinity-starvation case visible:
 the safety vCPU can be blocked on pCPU 0 while pCPU 3 is idle.
 
-Interrupts, host threads, cache effects, context-switch cost, and the guest
-scheduler are out of scope; the report states this explicitly.
+The simulator is tick-based at 1 µs resolution, not discrete-event. Interrupts,
+host threads, cache effects, context-switch cost, and the guest scheduler are out
+of scope; the report states this explicitly.
 
 ### Rule catalog
 
@@ -130,13 +136,13 @@ scheduler are out of scope; the report states this explicitly.
 | QVM001 | error | `system` must be the first entry and present |
 | QVM002 | error | `ram`/`rom` must appear before `load` |
 | QVM003 | warning | vCPU count exceeds host pCPU count |
-| QVM004 | critical/warning | multiple vCPUs pinned to the same pCPU (critical if priorities differ) |
+| QVM004 | critical/warning | multiple vCPUs pinned to the same pCPU; critical when a best-effort priority is at or above safety |
 | QVM005 | error | `cluster`/`runmask` references an undefined pCPU or cluster |
 | QVM006 | error | scheduling priority outside 1–255 |
 | QVM007 | error | guest RAM/ROM/reserve ranges overlap inside one VM |
-| QVM008 | error | total guest RAM exceeds host memory budget |
-| QVM009 | critical | the same `hostdev` is passed through to multiple VMs |
-| QVM010 | warning | the same `hostdev` is used twice inside one VM |
+| QVM008 | error | total guest RAM exceeds the host budget after `reserve_bytes` |
+| QVM009 | critical | a host range, PCI function, interrupt vector, or device ID is passed through to multiple VMs |
+| QVM010 | warning | a pass-through resource is used twice inside one VM |
 | QVM011 | error | two vdev `loc` regions overlap inside one VM |
 | QVM012 | error | `intr` references an undefined vdev name |
 | QVM013 | warning | `load`/`initrd` path does not exist (when a root is provided) |
@@ -144,18 +150,19 @@ scheduler are out of scope; the report states this explicitly.
 | QVM015 | info | unknown vdev type (type-specific checks skipped) |
 | QVM016 | info | no `cpu` entries: qvm defaults to one vCPU |
 | QVM017 | warning | floating vCPUs exceed available pCPUs |
-| QVM018 | warning | passthrough `hostdev` is not present in the host manifest |
+| QVM018 | warning | vdev `hostdev` is not present in the host manifest |
 | QVM019 | error | duplicate `system` name across config files |
 | QVM020 | error | duplicate `name` option inside one context |
 | QVM021 | error | parser error (unexpected token) |
 | QVM022 | warning | repeated scalar option is shadowed in the same context |
-| QVM023 | error | forward interrupt reference in a single-pass file |
+| QVM023 | error | `intr` references a controller declared later |
 | QVM024 | error | x86-only vdev used on an ARM host |
 | QVM025 | error | ARM-only vdev used on an x86 host |
 | QVM026 | warning | unresolved textual substitution |
 | QVM027 | error | malformed numeric value |
+| QVM028 | warning | two VMs use the same host file as an emulated vdev backend |
 
-Severities are stable and documented. Rules are pure functions over the model, so they are easy to test and extend.
+Severities are stable and documented; there are 28 rules. Rules are pure functions over the model, so they are easy to test and extend.
 
 ### CLI
 
@@ -179,8 +186,8 @@ A self-contained static HTML file:
 
 - Host CPU columns with vCPU assignments, colored by VM and priority.
 - Conflict badges on shared pCPUs.
-- A memory budget bar (host total vs. allocated vs. free).
-- PCI/host device table with claimed-by-VM status.
+- A memory budget bar (guest total vs. host budget after `reserve_bytes`).
+- Host-path table with used-by-VM status; shared writable vdev backends are warnings, not pass-through conflicts.
 - Findings list with file/line references and fix hints.
 - No external network dependencies.
 
@@ -190,40 +197,39 @@ Deterministic fixes only:
 
 - Reassign a conflicting vCPU cluster to a free pCPU cluster.
 - Prefer keeping a `safety` VM on its pCPU (from the host `criticality` map) and move the best-effort vCPUs.
-- Move a duplicate `hostdev` to a free device from the host manifest.
-- Reorder `ram` before `load`.
-- Add a missing `system` name from the filename.
+- Move a duplicate writable vdev `hostdev` to a free device of the same type.
+- Trim RAM in MiB-aligned steps to fit the host budget.
+- Apply edits to the original lines, preserving comments and formatting.
 
-Everything else gets a suggestion, not an automatic edit. `fix` always writes a diff and never modifies the input in place.
+Pass-through conflicts are reported but not rewritten: choosing which VM loses a physical device is a design decision. Everything else gets a suggestion, not an automatic edit. `fix` always writes a diff and never modifies the input in place.
 
 ## Demo scenario
 
 `examples/mixed-criticality/` models a typical automotive system:
 
 - `safety.qvmconf`: QNX OS for Safety, 2 vCPUs pinned to pCPU 0 and 1, priority 10, 2 GB.
-- `infotainment.qvmconf`: Linux/Android guest, both vCPUs mistakenly pinned to pCPU 0 with priorities 12 and 11, above the safety VM's priority 10, 14 GB, missing guest image.
-- `cluster.qvmconf`: QNX instrument cluster, 2 vCPUs on pCPU 6 and 7, 1 GB, shares `/dev/qvmdisk0` with infotainment.
+- `infotainment.qvmconf`: Linux/Android guest, both vCPUs mistakenly pinned to pCPU 0 with priorities 12 and 11, above the safety VM's priority 10, 14 GB.
+- `cluster.qvmconf`: QNX instrument cluster, 2 vCPUs on pCPU 6 and 7, 1 GB, shares `/dev/hd1t178` with infotainment.
 
 Expected findings:
 
 - QVM004 critical: infotainment vCPUs share pCPU 0 with the safety vCPU, and their higher priorities let them preempt it.
-- QVM008 error: 2 + 14 + 1 = 17 GB > 16 GB host memory.
-- QVM009 critical: `/dev/qvmdisk0` claimed by both infotainment and cluster.
-- QVM013 warning: guest images are placeholders.
+- QVM008 error: 2 + 14 + 1 = 17 GB > 15 GiB guest budget (16 GiB host minus 1 GiB reserve).
+- QVM028 warning: `/dev/hd1t178` is the writable backing path for emulated vdevs in both infotainment and cluster.
 
 `workloads.json` adds a periodic workload per vCPU:
 
 | VM | vCPU | Period | Exec | Deadline |
 |---|---|---|---|---|
-| safety-vm | 0, 1 | 1 ms | 300 µs | 1 ms |
-| infotainment-vm | 0, 1 | 1 ms | 400 µs | 1 ms |
+| safety-vm | 0, 1 | 1 ms | 200 µs | **500 µs** |
+| infotainment-vm | 0, 1 | 1 ms | 350 µs | 1 ms |
 | cluster-vm | 0, 1 | 1 ms | 200 µs | 1 ms |
 
-On the broken placement, pCPU 0 must supply 300 + 400 + 400 = 1100 µs per 1 ms period. The best-effort infotainment vCPUs (priorities 12 and 11) run before `safety-vm/vCPU0` (priority 10); the safety vCPU gets only 200 µs and misses all 10 deadlines in the 10 ms horizon. The fixed placement puts each vCPU on its own pCPU and reports zero misses.
+On the broken placement, pCPU 0 must supply 200 + 350 + 350 = 900 µs per 1 ms period — 90% utilisation, not 110%. The best-effort infotainment vCPUs (priorities 12 and 11) run before `safety-vm/vCPU0` (priority 10); safety runs from 700 to 900 µs and misses its 500 µs deadline on all 10 jobs. The jobs are late, not unfinished. Re-prioritising or isolating produces zero misses.
 
-`examples/mixed-criticality-fixed/` reassigns the infotainment vCPUs to pCPU 2/3, reduces RAM to 12 GB, keeps the cluster on `/dev/qvmdisk0`, and moves infotainment to `/dev/qvmdisk1`.
+`examples/mixed-criticality-fixed/` keeps the infotainment vCPUs on pCPU 0 but lowers them below the safety VM, reduces RAM to 11 GB, keeps the cluster on `/dev/hd1t178`, and moves infotainment to `/dev/hd1t179`. The alternative isolation fix is what `qvm-guard fix` produces from the broken config.
 
-A second scenario, `examples/affinity-starvation/`, models multi-pCPU affinity: the safety vCPU is pinned to pCPU 0, two best-effort vCPUs have affinity `{0,1}`, and pCPU 3 is idle. The global scheduler runs the best-effort vCPUs on pCPU 0/1 and starves safety; the fix gives each best-effort vCPU its own pCPU. This is the layer Scheduloscope's single-core v1 does not model.
+A second scenario, `examples/affinity-starvation/`, models multi-pCPU affinity: the safety vCPU is pinned to pCPU 0, two best-effort vCPUs have affinity `{0,1}`, and pCPU 3 is idle. The global scheduler runs the best-effort vCPUs on pCPU 0/1, delaying safety past its 500 µs deadline while pCPU 3 stays idle; the fix gives each best-effort vCPU its own pCPU. This is the layer Scheduloscope's single-core v1 does not model.
 
 ## Plan
 

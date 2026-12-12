@@ -90,7 +90,7 @@ Each helper call copies the config, appends `dryrun`, runs `qvm @ <file>`, and p
 For the contrast story, capture both:
 
 1. each file individually passes `qvm dryrun`;
-2. `qvm-guard lint examples/dryrun-contrast` still reports QVM004/QVM009/QVM003.
+2. `qvm-guard lint examples/dryrun-contrast` still reports QVM004, QVM009 (host range and host interrupt vector), QVM028 (shared backing path), and QVM003.
 
 That is the per-VM vs system-level proof.
 
@@ -114,7 +114,7 @@ Do not fake it. The submission already has:
 
 - QNX's documented `.qvmconf` compatibility fixture;
 - the `qvm dryrun` per-VM vs QVM Guard system-level contrast;
-- a 27-rule test matrix;
+- a 28-rule test matrix and 58 unit tests;
 - 1,000,000-input parser fuzzing.
 
 The runtime transcript is a bonus, not the foundation.

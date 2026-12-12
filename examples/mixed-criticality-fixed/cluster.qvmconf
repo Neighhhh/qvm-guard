@@ -1,5 +1,5 @@
 # Instrument cluster VM: QNX guest
-# Fixed: keeps /dev/qvmdisk0; the infotainment VM moved to /dev/qvmdisk1.
+# Fixed: keeps /dev/hd1t178; the infotainment VM moved to /dev/hd1t179.
 system cluster-vm
 
 ram 0,0xa0000
@@ -16,5 +16,5 @@ vdev ioapic
     intr apic
     name cluster-ioapic
 vdev virtio-blk
-    hostdev /dev/qvmdisk0
+    hostdev /dev/hd1t178
     name cluster-disk

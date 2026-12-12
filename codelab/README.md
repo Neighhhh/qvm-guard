@@ -26,15 +26,16 @@ qvm-guard demo
 You should see:
 
 ```
-CRITICAL  QVM004  pCPU 0 is shared by infotainment-vm/vCPU0 (prio 12), infotainment-vm/vCPU1 (prio 11), safety-vm/vCPU0 (prio 10), ...
-CRITICAL  QVM009  Host device /dev/qvmdisk0 is claimed by multiple VMs: ...
-ERROR     QVM008  Guest RAM totals 17.0 GiB, but the host has only 16.0 GiB ...
-WARNING   QVM013  ... guest image ... does not exist ...
+1 critical, 1 error, 1 warning, 0 info
 
-Scheduling what-if (10.0 ms, fixed-priority vCPU model)
-  pCPU 0: 100.0% utilized; 10 missed job(s)
+CRITICAL  QVM004  pCPU 0 is shared by infotainment-vm/vCPU0 (prio 12), infotainment-vm/vCPU1 (prio 11), safety-vm/vCPU0 (prio 10), ...
+ERROR     QVM008  Guest RAM totals 17.0 GiB, but the host budget is 15.0 GiB after reserving 1.0 GiB ...
+WARNING   QVM028  Emulated vdevs in multiple VMs use the same host backing file '/dev/hd1t178': ...
+
+Scheduling what-if (10.0 ms, global fixed-priority vCPU model)
+  pCPU 0: 90.0% utilized; 10 missed job(s)
   ...
-  safety-vm/vCPU0  prio 10  300/1000us  10/10 job(s) missed
+  safety-vm/vCPU0 [safety]  prio 10  pCPU 0  200/1000us  10/10 job(s) missed (10 late, 0 unfinished)
 ```
 
 The demo writes `demo-out/report.html`. Open it in a browser.
@@ -47,7 +48,7 @@ Look at pCPU 0. It has three vCPUs:
 - `infotainment-vm/vCPU1`, priority 11
 - `infotainment-vm/vCPU0`, priority 12
 
-The best-effort infotainment VM was accidentally given higher vCPU priorities than the safety VM, and all three share pCPU 0. QNX's Hypervisor guide explains why this is dangerous: two vCPUs on one pCPU can cause timeouts, delays, and spin loops; different priorities can starve the lower-priority vCPU. `qvm` will accept the syntax. The system may boot. The failure appears later as an unpredictable real-time bug.
+The best-effort infotainment VM was accidentally given higher vCPU priorities than the safety VM, and all three share pCPU 0. QNX's Hypervisor guide describes the same host-scheduling hazard for vCPUs **within one VM**: two vCPUs on one pCPU can cause timeouts, delays, and spin loops, and different priorities can starve the lower-priority vCPU. QVM Guard extends that hazard across VMs. `qvm` will accept the syntax. The system may boot. The failure appears later as an unpredictable real-time bug.
 
 ### 4. Run the scheduling what-if
 
@@ -57,14 +58,14 @@ qvm-guard simulate examples/mixed-criticality \
   --workloads examples/mixed-criticality/workloads.json
 ```
 
-The workload file gives every vCPU a period, execution time, and deadline. On pCPU 0, the three vCPUs demand 300 + 400 + 400 = 1100 µs per 1 ms period. The simulation shows the consequence:
+The workload file gives every vCPU a period, execution time, and deadline. On pCPU 0, the three vCPUs demand 200 + 350 + 350 = 900 µs per 1 ms period — only **90%** utilisation. Safety has a 500 µs deadline, though, and the simulation shows the consequence:
 
 ```
-pCPU 0: 100.0% utilized; 10 missed job(s)
-  safety-vm/vCPU0  prio 10  300/1000us  10/10 job(s) missed
+pCPU 0: 90.0% utilized; 10 missed job(s)
+  safety-vm/vCPU0 [safety]  prio 10  pCPU 0  200/1000us  10/10 job(s) missed (10 late, 0 unfinished)
 ```
 
-Open `demo-out/report.html` and scroll to **Scheduling what-if**. The Gantt row for pCPU 0 shows the higher-priority infotainment vCPUs running; the safety vCPU at priority 10 gets only the leftover time and never completes.
+Open `demo-out/report.html` and scroll to **Scheduling what-if**. The Gantt row for pCPU 0 shows the higher-priority infotainment vCPUs running from 0 to 700 µs; the safety vCPU runs from 700 to 900 µs and misses its 500 µs deadline. It completes late, it does not hang.
 
 The model is intentionally honest: it covers vCPU scheduling only. It does not model interrupts, host threads, cache effects, or the guest scheduler.
 
@@ -80,8 +81,8 @@ qvm-guard fix examples/mixed-criticality \
 Open `fixed/diff.patch`. QVM Guard:
 
 - moves the infotainment vCPUs to free pCPUs 2 and 3,
-- reassigns the duplicate disk to `/dev/qvmdisk1`,
-- reduces the largest RAM region to fit the host budget.
+- reassigns the duplicate backing path to `/dev/hd1t179`,
+- reduces the largest RAM region by 2 GiB to fit the host budget (MiB-aligned).
 
 ### 6. Verify the fixed config
 
@@ -95,7 +96,7 @@ qvm-guard simulate fixed \
   --workloads examples/mixed-criticality/workloads.json
 ```
 
-The critical and error findings are gone, and the simulation reports no deadline misses. The remaining warnings are the intentionally missing guest images.
+The critical, error, and warning findings are gone, and the simulation reports no deadline misses. The empty guest-image placeholders satisfy the `load` path check.
 
 ### 7. Compare with the clean reference
 
@@ -128,13 +129,14 @@ qvm-guard lint my-vm.qvmconf --host my-host.json --root /vm/images
 qvm-guard simulate my-vm.qvmconf --host my-host.json --workloads my-workloads.json
 ```
 
-`host.json` describes the physical host: pCPU count, clusters, memory, and devices. See `examples/mixed-criticality/host.json` for the format.
+`host.json` describes the physical host: pCPU count, clusters, memory, `reserve_bytes`, and host paths. See `examples/mixed-criticality/host.json` for the format.
 
 ### What you learned
 
 - QNX Hypervisor configs can be syntactically valid but operationally unsafe.
 - `qvm` validates at boot; QVM Guard validates before deployment and in CI.
-- The dangerous cases are cross-resource: pCPU pinning, host memory, and device ownership.
+- The dangerous cases are cross-resource: pCPU pinning, host memory, real pass-through resources, and shared vdev backing files.
+- Under 100% utilisation is not enough; priority order and deadlines matter.
 - A periodic workload model turns a rule into a deadline miss you can see.
 - A static model can produce a reviewable, conflict-free diff before boot.
 

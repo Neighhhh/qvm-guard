@@ -13,3 +13,8 @@ vdev ioapic
 vdev ser8250
     intr safety-ioapic:4
     name safety-console
+
+# Per-VM valid; the same host resource is passed to infotainment-vm.
+pass
+    loc mem:0xfe200000,0x200000,rn
+    intr 57=57

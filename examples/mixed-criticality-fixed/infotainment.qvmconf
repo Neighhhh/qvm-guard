@@ -1,17 +1,19 @@
 # Infotainment VM: Linux/Android guest
-# Fixed: vCPUs on pCPU 2 and 3, 12 GB so all guests fit the host.
+# Fixed by re-prioritising: it keeps sharing pCPU 0 with safety, but at
+# priorities below the safety VM. 11 GB leaves 1 GiB of the 15 GiB guest
+# budget unused for runtime overhead.
 system infotainment-vm
 
-ram 0x80000000,12G
+ram 0x80000000,11G
 load /vm/images/android.img
 
-cpu cluster _cpu-3 sched 12
-cpu cluster _cpu-2 sched 11
+cpu cluster _cpu-0 sched 5
+cpu cluster _cpu-0 sched 4
 
 vdev ioapic
     loc 0xf8000000
     intr apic
     name infotainment-ioapic
 vdev virtio-blk
-    hostdev /dev/qvmdisk1
+    hostdev /dev/hd1t179
     name infotainment-disk

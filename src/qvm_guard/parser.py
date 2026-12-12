@@ -6,6 +6,8 @@ from pathlib import Path
 # Options that can start a directive. This list is intentionally conservative:
 # unknown tokens are treated as arguments to the current directive, which keeps
 # the parser tolerant of vdev-specific options.
+BLOB_TYPES = {"acpi", "fdt", "guest", "data", "raw", "initrd"}
+
 TOP_LEVEL_OPTIONS = {
     "system",
     "ram",
@@ -26,6 +28,7 @@ TOP_LEVEL_OPTIONS = {
     "suppress",
     "tolerance",
     "unsupported",
+    *BLOB_TYPES,
 }
 
 CPU_OPTIONS = {"cluster", "runmask", "sched", "partition"}
@@ -47,7 +50,7 @@ VDEV_OPTIONS = {
     "msix",
 }
 
-PASS_OPTIONS = {"hostdev", "name", "loc", "intr"}
+PASS_OPTIONS = {"hostdev", "name", "loc", "intr", "devid", "sched"}
 
 KNOWN_OPTIONS = TOP_LEVEL_OPTIONS | CPU_OPTIONS | VDEV_OPTIONS | PASS_OPTIONS
 
@@ -199,7 +202,7 @@ def parse_text(text: str, path: Path) -> ParsedFile:
                     starts_directive = False
                 elif current.option == "vdev" and not current.args:
                     starts_directive = False
-                elif current.option == "pass" and not current.args:
+                elif current.option == "pass" and not current.args and value not in PASS_OPTIONS:
                     starts_directive = False
                 elif current.option == "cpu" and not current.args and value not in KNOWN_OPTIONS:
                     starts_directive = False
@@ -207,6 +210,24 @@ def parse_text(text: str, path: Path) -> ParsedFile:
                     starts_directive = False
 
         if starts_directive:
+            if (
+                value == "pass"
+                and current is not None
+                and current.option in BLOB_TYPES
+                and not current.args
+            ):
+                # QNX syntax is `[blob_type] pass ...`; fold the blob type into
+                # the pass directive instead of emitting a standalone token.
+                blob_type = current.option
+                pass_count += 1
+                stack = [stack[0], Context("pass", str(pass_count - 1))]
+                current.option = "pass"
+                current.args = [blob_type]
+                current.line = token.line
+                current.context = tuple(stack)
+                index += 1
+                continue
+
             flush()
             directive_index += 1
 

@@ -1,8 +1,8 @@
 # Verification log
 
-This is the reproducible evidence for the v1.0 submission. Run from the repo root.
+Reproducible evidence for the QVM Guard submission. Run from the repo root. This log records host-side runs only; no `qvm` transcript is claimed.
 
-## Clean clone, install, demo
+## Clean install and demo
 
 ```bash
 python3 -m venv /tmp/qvm-venv
@@ -10,19 +10,23 @@ python3 -m venv /tmp/qvm-venv
 /tmp/qvm-venv/bin/qvm-guard demo --out /tmp/qvm-demo
 ```
 
-Observed:
+Observed (abbreviated):
 
 ```
-Summary: 2 critical, 1 error, 3 warning, 0 info
-  safety-vm/vCPU0  prio 10  300/1000us  10/10 job(s) missed
-  ...
+Summary: 1 critical, 1 error, 1 warning, 0 info
+
+Scheduling what-if (10.0 ms, global fixed-priority vCPU model)
+  pCPU 0: 90.0% utilized; 10 missed job(s)
+    safety-vm/vCPU0 [safety]  prio 10  pCPU 0  200/1000us  10/10 job(s) missed (10 late, 0 unfinished)
+  Safety-critical misses: 10
+
 After fix:
-0 critical, 0 error, 3 warning, 0 info
+0 critical, 0 error, 0 warning, 0 info
 After fix — scheduling what-if:
   No deadline misses in the modeled horizon.
 ```
 
-The exit code is 0; the remaining warnings are the intentionally missing guest images.
+The fixer moves infotainment to pCPU 2/3, reassigns `/dev/hd1t178` to `/dev/hd1t179`, and reduces infotainment RAM by 2 GiB. `demo-out/fixed/diff.patch` contains only the changed lines; comments and formatting are retained.
 
 ## Unit tests and 1-to-1 rule matrix
 
@@ -33,11 +37,11 @@ python3 -m unittest discover -s tests -q
 Observed:
 
 ```
-Ran 48 tests
+Ran 58 tests
 OK
 ```
 
-`tests/test_rule_matrix.py` has one minimal failing fixture and one minimal passing fixture for every rule, QVM001 through QVM027.
+`tests/test_rule_matrix.py` has one minimal failing fixture and one minimal passing fixture for every rule, QVM001 through QVM028. `tests/test_pass_through.py` separately covers block and inline `pass` parsing, overlapping host ranges, duplicate host vectors, per-VM guest IRQ numbers, and the QVM028-vs-QVM009 distinction.
 
 ## Parser and model fuzzing
 
@@ -50,10 +54,33 @@ Observed:
 ```
 parser: 1,000,000 inputs, 0 crashes
 model:  10,000 inputs, 0 crashes
-elapsed: 81.9s
+elapsed: 87.4s
 ```
 
-The parser fuzz corpus includes comments, quotes, braces, invalid numbers, substitutions, `cpu`/`vdev` contexts, and random tokens. The model fuzz corpus exercises `build_system` against the same inputs.
+The parser fuzz corpus includes comments, quotes, braces, invalid numbers, substitutions, `cpu`/`vdev`/`pass` contexts, and random tokens. The model fuzz corpus exercises `build_system` against the same inputs.
+
+## Lint the demo and the clean reference
+
+```bash
+qvm-guard lint examples/mixed-criticality \
+  --host examples/mixed-criticality/host.json \
+  --root examples/mixed-criticality
+
+qvm-guard lint examples/mixed-criticality-fixed \
+  --host examples/mixed-criticality-fixed/host.json \
+  --root examples/mixed-criticality-fixed
+```
+
+Observed:
+
+```
+1 critical, 1 error, 1 warning, 0 info
+CRITICAL QVM004  pCPU 0 ... best-effort vCPUs are at or above the safety vCPU's priority
+ERROR    QVM008  Guest RAM totals 17.0 GiB, but the host budget is 15.0 GiB after reserving 1.0 GiB
+WARNING  QVM028  Emulated vdevs ... same host backing file '/dev/hd1t178'
+
+0 critical, 0 error, 0 warning, 0 info
+```
 
 ## SARIF 2.1.0
 
@@ -64,7 +91,7 @@ PYTHONPATH=src python3 -m qvm_guard lint examples/mixed-criticality \
   --format sarif > /tmp/qvm.sarif.json
 ```
 
-Observed: valid JSON, `version: 2.1.0`, six results for the demo, each with a `physicalLocation` and file/line. Exit code is 2 because the demo intentionally has critical/error findings.
+Observed: valid JSON, SARIF `version: 2.1.0`, **3 results** (QVM004, QVM008, QVM028), each with a `physicalLocation`. Exit code 2 because the demo intentionally has critical/error findings. The format is consumed by GitHub Code Scanning and other SARIF consumers.
 
 ## `qvm dryrun` contrast
 
@@ -81,15 +108,21 @@ qvm-guard lint examples/dryrun-contrast \
 Observed:
 
 ```
-cluster.qvmconf:0
-infotainment.qvmconf:0
-safety.qvmconf:0
-combined:2
+cluster.qvmconf:       0 critical, 0 error, 0 warning
+infotainment.qvmconf:  0 critical, 0 error, 0 warning
+safety.qvmconf:        0 critical, 0 error, 0 warning
+combined:              3 critical, 0 error, 2 warning
 ```
 
-The combined run reports QVM004 (pCPU 0 shared with different priorities), QVM009 (`/dev/qvmdisk0` claimed twice), and QVM003 (three vCPUs on two pCPUs). No single file has a per-VM error. This is the system-level gap `qvm dryrun` cannot see.
+The combined run reports:
 
-We did not have a QNX Hypervisor host in this environment, so no `qvm` transcript is claimed. `qnx/runtime/check-host.sh` reports Arch Linux with no `vmx`/`svm` flag and no `/dev/kvm`; `qvm` cannot run here. `qnx/validate-with-qvm.sh` is provided for a real host, and `qnx/runtime/` documents the QNX SDP + `mkqnximage --qvm=yes` path for running it on a KVM/nested host or QNX board.
+- QVM004 — pCPU 0 shared by infotainment (priority 12) and safety (priority 10);
+- QVM009 — host interrupt vector 57 passed to both VMs;
+- QVM009 — host physical range `0xfe200000–0xfe3fffff` passed to both VMs;
+- QVM028 — one writable vdev backing path used by two VMs;
+- QVM003 — three vCPUs on a two-pCPU host.
+
+No single file has a per-VM error. This is the system-level gap `qvm dryrun` cannot see.
 
 ## QNX documentation compatibility
 
@@ -97,7 +130,14 @@ We did not have a QNX Hypervisor host in this environment, so no `qvm` transcrip
 PYTHONPATH=src python3 -m qvm_guard lint examples/qnx-docs/qnx8-x86_64-guest.qvmconf
 ```
 
-Observed: `No issues found.` for QNX's documented `qnx8-x86_64-guest` example.
+Observed:
+
+```
+No issues found.
+Summary: 0 critical, 0 error, 0 warning, 0 info
+```
+
+The fixture is QNX's documented VM configuration example, parsed as-is.
 
 ## Scheduling what-if
 
@@ -107,7 +147,7 @@ qvm-guard simulate examples/mixed-criticality \
   --workloads examples/mixed-criticality/workloads.json
 ```
 
-Observed: pCPU 0 is 100% utilized; `safety-vm/vCPU0` misses 10/10 deadlines because the best-effort infotainment vCPUs run at priorities 12/11 and the safety vCPU runs at 10. Exit code 2.
+Observed: pCPU 0 is **90%** utilized (200 + 350 + 350 µs per 1 ms), not over-subscribed. `safety-vm/vCPU0` has a 500 µs deadline, runs from 700 to 900 µs, and misses 10/10 jobs — all 10 late, 0 unfinished. Exit code 2.
 
 ```bash
 qvm-guard simulate examples/mixed-criticality-fixed \
@@ -125,7 +165,7 @@ qvm-guard simulate examples/affinity-starvation \
   --workloads examples/affinity-starvation/workloads.json
 ```
 
-Observed: pCPU 0 and 1 run the two infotainment vCPUs (affinity `{0,1}`), pCPU 2 runs the cluster, pCPU 3 is idle, and `safety-vm/vCPU0` (pinned to pCPU 0) misses 10/10 deadlines. Exit code 2.
+Observed: pCPU 0 is 55% utilized, pCPU 1 is 35%, pCPU 2 is 20%, pCPU 3 is idle. `safety-vm/vCPU0` (pinned to pCPU 0) misses 10/10 deadlines, all late. Exit code 2.
 
 ```bash
 qvm-guard simulate examples/affinity-starvation-fixed \
@@ -133,4 +173,12 @@ qvm-guard simulate examples/affinity-starvation-fixed \
   --workloads examples/affinity-starvation-fixed/workloads.json
 ```
 
-Observed: pCPU 0 safety, pCPU 1/3 infotainment, pCPU 2 cluster; no deadline misses; exit code 0. `qvm-guard fix` on the broken scenario produces the same pCPU 1/3 placement.
+Observed: safety on pCPU 0, infotainment on pCPU 1/3, cluster on pCPU 2; no deadline misses; exit code 0. `qvm-guard fix` on the broken scenario produces the same pCPU 1/3 placement.
+
+## Runtime evidence
+
+We did not have a QNX Hypervisor host in this environment, so no `qvm` transcript is claimed. `qnx/runtime/check-host.sh` reports Arch Linux with no `vmx`/`svm` flag and no `/dev/kvm`; `qvm` cannot run here. `qnx/validate-with-qvm.sh` is provided for a real host, and `qnx/runtime/` documents the QNX SDP + `mkqnximage` path. A no-charge non-commercial QNX SDP 8.0 license was obtained, but the QNX boot/`qvm` run is not part of the submitted evidence.
+
+## Static report screenshots
+
+`docs/report.png`, `docs/report-fixed.png`, `docs/report-affinity.png`, and `docs/thumbnail.png` were captured from the generated HTML report with headless Chromium. The thumbnail is a crop of the broken report's scheduling section showing 90% utilization and 10 safety misses.

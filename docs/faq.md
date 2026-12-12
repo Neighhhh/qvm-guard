@@ -16,7 +16,7 @@ It also includes a scheduling what-if: given a period, execution time, and deadl
 
 ## Is the scheduling simulation a QNX timing guarantee?
 
-No. It is an approximate global fixed-priority preemptive vCPU model with FIFO within equal priority. It models multi-pCPU affinity and migration, so it can show a safety vCPU blocked on its pinned core while another pCPU is idle. It does not model interrupts, host threads, cache effects, context-switch cost, or the guest scheduler. It is useful for comparing placements and demonstrating why a pinning/affinity conflict matters; it is not a substitute for measurement on the target. The report says this explicitly.
+No. It is an approximate, tick-based global fixed-priority preemptive vCPU model. Equal priority is FIFO by default; a vCPU with policy `r` uses least-recently-run round-robin. It models multi-pCPU affinity and migration, so it can show a safety vCPU blocked on its pinned core while another pCPU is idle. It does not model interrupts, host threads, cache effects, context-switch cost, or the guest scheduler. It is useful for comparing placements and demonstrating why a pinning/affinity conflict matters; it is not a substitute for measurement on the target. The report says this explicitly.
 
 ## Does the simulation require a QNX runtime?
 
@@ -34,23 +34,23 @@ It is complementary: use it before `qvm` and alongside trace analysis after boot
 
 ## Why not just `qvm dryrun`?
 
-`qvm dryrun` is per-VM. Three `.qvmconf` files can each be individually valid while together they pin two vCPUs to the same pCPU with different priorities or claim the same host device. `examples/dryrun-contrast/` is a minimal proof: each file lints clean on its own; the combined system reports QVM004 and QVM009. QVM Guard validates the system, not one file at a time.
+`qvm dryrun` is per-VM. Three `.qvmconf` files can each be individually valid while together they pin two vCPUs to the same pCPU with different priorities, pass the same host range/vector to two VMs, or share a writable vdev backing path. `examples/dryrun-contrast/` is a minimal proof: each file lints clean on its own; the combined system reports QVM004, QVM009 (the same host physical range and host interrupt vector passed to two VMs), and QVM028 (a shared emulated-vdev backing path). QVM Guard validates the system, not one file at a time.
 
 ## How is the parser QNX-faithful?
 
 - Bare memory addresses default to hexadecimal; bare lengths default to decimal (`0x`/`0d` override).
 - `ram`/`rom` must appear before `load`.
-- A vdev must be declared before another vdev references it in `intr` (single-pass reading).
-- Repeated scalar options in one context are last-write-wins; QVM022 warns.
+- An `intr` controller should be declared before the device that references it; QVM023 reports forward references.
+- Repeated scalar options in one context are treated as last-value-wins **as an explicit assumption**; QVM022 warns so the assumption is visible.
 - `$env{}`, `$asinfo_start{}`, and `$asinfo_length{}` are resolved or reported as QVM026.
 - Architecture checks reject x86-only vdevs on ARM and ARM-only vdevs on x86.
 
 ## How is it tested?
 
-- 48 unit tests, including a 1-to-1 failing/passing fixture matrix for all 27 rules and affinity/migration scenarios.
+- 58 unit tests, including a 1-to-1 failing/passing fixture matrix for all 28 rules and affinity/migration scenarios.
 - QNX's own documented `.qvmconf` example is a compatibility fixture.
 - `scripts/fuzz.py` ran 1,000,000 parser inputs and 10,000 model inputs with 0 crashes.
-- `qvm-guard lint --format sarif` emits SARIF 2.1.0 for code scanning.
+- `qvm-guard lint --format sarif` emits SARIF 2.1.0 for GitHub Code Scanning and other SARIF consumers.
 
 ## Does it cover every QNX option and vdev?
 
@@ -62,7 +62,7 @@ The `.qvmconf` syntax is shared. The design-time rules apply to both. Safety cer
 
 ## Is the demo a real bootable system?
 
-No. `examples/mixed-criticality/` is a synthetic but realistic configuration, and `host.json` is a synthetic 8-pCPU/16 GiB host. The `vm/images/*` files in the fixed example are empty placeholders used to exercise the `load` path check. The configuration syntax and rules are real and tied to QNX documentation.
+No. `examples/mixed-criticality/` is a synthetic but realistic configuration, and `host.json` is a synthetic 8-pCPU/16 GiB host. The `vm/images/*` files in the demo and fixed examples are empty placeholders used to exercise the `load` path check. The configuration syntax and rules are real and tied to QNX documentation.
 
 ## Can I use it in CI?
 
@@ -72,7 +72,7 @@ Yes:
 qvm-guard lint configs/ --host host.json --format json > qvm-guard.json
 ```
 
-Exit codes: `0` clean/info, `1` warnings, `2` errors/critical. The repository includes a GitHub Actions workflow that runs the tests, the demo, and a lint of QNX's documented example.
+Exit codes: `0` clean/info, `1` warnings, `2` errors/critical. `simulate` returns 2 only for safety-critical misses when a `criticality` map is configured. The repository includes a GitHub Actions workflow that runs the tests, the demo, and a lint of QNX's documented example.
 
 ## Why Python?
 

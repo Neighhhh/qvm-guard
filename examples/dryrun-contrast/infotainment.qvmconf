@@ -11,5 +11,10 @@ vdev ioapic
     intr apic
     name infotainment-ioapic
 vdev virtio-blk
-    hostdev /dev/qvmdisk0
+    hostdev /dev/hd1t178
     name infotainment-disk
+
+# Per-VM valid; the same host resource as safety-vm.
+pass
+    loc mem:0xfe200000,0x200000,rn
+    intr 58=57

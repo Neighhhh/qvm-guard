@@ -5,8 +5,8 @@ system safety-vm
 ram 0x80000000,2G
 load /vm/images/qnx-safety.ifs
 
-cpu cluster _cpu-0 sched 10
-cpu cluster _cpu-1 sched 10
+cpu cluster _cpu-0 sched 20
+cpu cluster _cpu-1 sched 20
 
 vdev ioapic
     loc 0xf8000000

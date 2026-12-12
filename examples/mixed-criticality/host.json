@@ -8,6 +8,7 @@
   },
   "pcpus": 8,
   "memory_bytes": 17179869184,
+  "reserve_bytes": 1073741824,
   "clusters": {
     "_cpu-0": [0],
     "_cpu-1": [1],
@@ -21,13 +22,13 @@
     "_cpu-4-5": [4, 5]
   },
   "devices": {
-    "/dev/qvmdisk0": {
-      "type": "block",
-      "description": "infotainment root filesystem disk"
-    },
-    "/dev/qvmdisk1": {
+    "/dev/hd1t178": {
       "type": "block",
       "description": "cluster root filesystem disk"
+    },
+    "/dev/hd1t179": {
+      "type": "block",
+      "description": "infotainment root filesystem disk"
     },
     "/dev/ser2": {
       "type": "serial",

@@ -35,11 +35,22 @@ class FixerTests(unittest.TestCase):
             self.assertNotIn("QVM004", rules)
             self.assertNotIn("QVM008", rules)
             self.assertNotIn("QVM009", rules)
+            self.assertNotIn("QVM028", rules)
 
             safety = next(vm for vm in fixed_system.vms if vm.name == "safety-vm")
             self.assertEqual(safety.vcpus[0].pcpus(host), {0})
             infotainment = next(vm for vm in fixed_system.vms if vm.name == "infotainment-vm")
             self.assertTrue(infotainment.vcpus[0].pcpus(host).issubset({2, 3}))
+
+            original = (EXAMPLES / "infotainment.qvmconf").read_text(encoding="utf-8")
+            fixed = output_dir.joinpath("infotainment-vm.qvmconf").read_text(encoding="utf-8")
+            self.assertIn("# BUG: both vCPUs are pinned", fixed)
+            self.assertIn("cpu cluster _cpu-2 sched 12", fixed)
+            self.assertEqual(len(fixed.splitlines()), len(original.splitlines()))
+
+            diff = result.diff_path.read_text(encoding="utf-8")
+            self.assertIn("-cpu cluster _cpu-0 sched 12", diff)
+            self.assertNotIn("-# BUG", diff)
 
 
 if __name__ == "__main__":
