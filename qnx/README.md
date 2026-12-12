@@ -47,6 +47,10 @@ Run it on the QNX target/host, not on the Linux host. The paths in `load` must e
 - The VM can initialize its resources and exit before launching the guest.
 - It does **not** prove the guest boots, that priorities are correct, or that the guest meets its deadlines. QVM Guard's static rules cover the design-time risks that `qvm` accepts but cannot reason about.
 
+## Per-VM dryrun vs system-level validation
+
+`qvm dryrun` validates one VM. [`examples/dryrun-contrast/`](../examples/dryrun-contrast/) contains three files that each pass individually but collide as a system (shared pCPU, shared host device). Run the helper against each file to capture the per-VM half; run `qvm-guard lint` on the directory for the system half.
+
 ## Recording evidence
 
 For the submission, capture:

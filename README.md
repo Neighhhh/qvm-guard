@@ -230,6 +230,8 @@ make fuzz
 - **Fuzzing:** `scripts/fuzz.py` ran **1,000,000** parser inputs and **10,000** model inputs with **0 crashes** (fixed seed, 87.1 s).
 - **SARIF:** `qvm-guard lint --format sarif` emits SARIF 2.1.0 with file/line locations for GitHub Code Scanning or GitLab CI annotations.
 
+The exact commands and observed output are in [`docs/verification.md`](docs/verification.md).
+
 ## Status
 
 Working v1.0 for the QNX Global Hackathon 2026.
