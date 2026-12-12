@@ -33,7 +33,7 @@ python3 -m unittest discover -s tests -q
 Observed:
 
 ```
-Ran 47 tests in 0.928s
+Ran 47 tests
 OK
 ```
 
@@ -50,7 +50,7 @@ Observed:
 ```
 parser: 1,000,000 inputs, 0 crashes
 model:  10,000 inputs, 0 crashes
-elapsed: 87.1s
+elapsed: 81.9s
 ```
 
 The parser fuzz corpus includes comments, quotes, braces, invalid numbers, substitutions, `cpu`/`vdev` contexts, and random tokens. The model fuzz corpus exercises `build_system` against the same inputs.

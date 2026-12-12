@@ -243,7 +243,7 @@ make fuzz
 
 - **47 tests** cover the parser, rules, scheduling simulation, affinity/migration, MMIO overlap, CLI, fixer, host manifest, fixed reference config, QNX's documented configuration example, and the `qvm dryrun` contrast.
 - **1-to-1 rule matrix:** every rule (`QVM001` … `QVM027`) has a minimal failing fixture and a minimal passing fixture in `tests/test_rule_matrix.py`.
-- **Fuzzing:** `scripts/fuzz.py` ran **1,000,000** parser inputs and **10,000** model inputs with **0 crashes** (fixed seed, 87.1 s).
+- **Fuzzing:** `scripts/fuzz.py` ran **1,000,000** parser inputs and **10,000** model inputs with **0 crashes** (fixed seed, 81.9 s).
 - **SARIF:** `qvm-guard lint --format sarif` emits SARIF 2.1.0 with file/line locations for GitHub Code Scanning or GitLab CI annotations.
 
 The exact commands and observed output are in [`docs/verification.md`](docs/verification.md).
