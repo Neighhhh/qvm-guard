@@ -1,14 +1,13 @@
 # Infotainment VM: Linux/Android guest
-# Fixed by re-prioritising: it keeps sharing pCPU 0 with safety, but at
-# priorities below the safety VM. 11 GB leaves 1 GiB of the 15 GiB guest
-# budget unused for runtime overhead.
+# Fixed by isolation: safety keeps pCPU 0/1; infotainment moves to pCPU 2/3.
+# 11 GB leaves 1 GiB of the 15 GiB guest budget unused for runtime overhead.
 system infotainment-vm
 
 ram 0x80000000,11G
 load /vm/images/android.img
 
-cpu cluster _cpu-0 sched 5
-cpu cluster _cpu-0 sched 4
+cpu cluster _cpu-2 sched 12
+cpu cluster _cpu-3 sched 11
 
 vdev ioapic
     loc 0xf8000000

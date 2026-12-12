@@ -233,7 +233,9 @@ def _apply_memory_fixes(system: HypervisorSystem, applied: list[str]) -> None:
 
 def apply_fixes(system: HypervisorSystem) -> list[str]:
     applied: list[str] = []
-    _apply_vcpu_fixes(system, applied)
+    findings = lint(system)
+    if any(finding.rule_id == "QVM004" for finding in findings):
+        _apply_vcpu_fixes(system, applied)
     _apply_hostdev_fixes(system, applied)
     _apply_memory_fixes(system, applied)
     return applied

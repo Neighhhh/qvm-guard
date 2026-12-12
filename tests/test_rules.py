@@ -9,6 +9,7 @@ sys.path.insert(0, str(REPO_ROOT / "src"))
 
 from qvm_guard.host import load_host  # noqa: E402
 from qvm_guard.model import build_system  # noqa: E402
+from qvm_guard.report import render_html  # noqa: E402
 from qvm_guard.rules import lint, summarize  # noqa: E402
 
 EXAMPLES = REPO_ROOT / "examples" / "mixed-criticality"
@@ -49,6 +50,10 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(summary["critical"], 1)
         self.assertEqual(summary["error"], 1)
         self.assertEqual(summary["warning"], 1)
+
+    def test_report_marks_the_critical_pcpu(self) -> None:
+        report = render_html(self.system, self.findings)
+        self.assertIn("cpu-column conflict", report)
 
 
 if __name__ == "__main__":

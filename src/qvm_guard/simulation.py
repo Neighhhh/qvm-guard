@@ -282,12 +282,17 @@ def simulate(system: HypervisorSystem, workloads: list[Workload], horizon_us: in
         ready = ordered
 
         free_pcpus = set(range(system.host.pcpus))
+        busy_vcpus: set[tuple[str, int]] = set()
         for job in ready:
+            vcpu_key = (job.workload.vm, job.workload.vcpu)
+            if vcpu_key in busy_vcpus:
+                continue
             allowed = [pcpu for pcpu in job.workload.affinity if pcpu in free_pcpus]
             if not allowed:
                 continue
             pcpu = job.last_pcpu if job.last_pcpu in allowed else min(allowed)
             free_pcpus.remove(pcpu)
+            busy_vcpus.add(vcpu_key)
 
             _append_segment(segments, pcpu, time, job.workload)
             job.remaining -= 1

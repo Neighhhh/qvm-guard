@@ -24,7 +24,7 @@ Check the local host:
 ./qnx/runtime/check-host.sh
 ```
 
-This sandbox reports Arch Linux, **no `vmx`/`svm` flag, and no `/dev/kvm`**. QNX can still boot in QEMU under TCG, but `qvm` will not work here. Do not claim a runtime `qvm` transcript in that case.
+If `check-host.sh` reports no `vmx`/`svm` flag or no `/dev/kvm`, `qvm` cannot run on that machine. QNX can still boot under QEMU TCG for a portability check, but the hypervisor needs hardware virtualization. The host-side analyzer remains valid without it; capture `qvm` evidence only on a supported host or board.
 
 Two viable paths remain:
 
@@ -114,7 +114,7 @@ Do not fake it. The submission already has:
 
 - QNX's documented `.qvmconf` compatibility fixture;
 - the `qvm dryrun` per-VM vs QVM Guard system-level contrast;
-- a 28-rule test matrix and 61 unit tests;
+- a 28-rule test matrix and 71 unit tests;
 - 1,000,000-input parser fuzzing.
 
 The runtime transcript is a bonus, not the foundation.

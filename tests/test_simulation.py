@@ -45,6 +45,32 @@ class SimulationTests(unittest.TestCase):
         self.assertEqual(payload["pcpus"][0]["pcpu"], 0)
         self.assertTrue(payload["pcpus"][0]["segments"])
 
+    def test_one_vcpu_cannot_run_on_two_pcpus_in_the_same_tick(self) -> None:
+        host = Host(name="overlap", pcpus=2, memory_bytes=8 * 1024**3)
+        system = SimpleNamespace(host=host)
+        workloads = [
+            Workload(
+                vm="a", vcpu=0, period_us=100, exec_us=150, deadline_us=500,
+                priority=10, affinity=[0, 1],
+            )
+        ]
+        result = simulate(system, workloads, 200)
+        task = result.tasks[0]
+        self.assertLessEqual(task.runtime_us, 200)
+
+        segments = [
+            segment
+            for pcpu in result.pcpus
+            for segment in pcpu.segments
+            if segment.vm == "a" and segment.vcpu == 0
+        ]
+        for index, segment in enumerate(segments):
+            for other in segments[index + 1 :]:
+                self.assertFalse(
+                    segment.start < other.end and other.start < segment.end,
+                    "one vCPU ran two jobs at the same time",
+                )
+
     def test_round_robin_shares_a_pcpu(self) -> None:
         host = Host(name="rr", pcpus=1, memory_bytes=8 * 1024**3)
         system = SimpleNamespace(host=host)

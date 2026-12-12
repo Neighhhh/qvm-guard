@@ -53,5 +53,17 @@ class FixerTests(unittest.TestCase):
             self.assertNotIn("-# BUG", diff)
 
 
+    def test_fixer_leaves_a_clean_config_untouched(self) -> None:
+        fixed_root = REPO_ROOT / "examples" / "mixed-criticality-fixed"
+        host = load_host(fixed_root / "host.json")
+        system = build_system(sorted(fixed_root.glob("*.qvmconf")), host, root=fixed_root)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            output_dir = Path(temporary) / "fixed"
+            result = write_fixed(system, output_dir)
+            self.assertEqual(result.applied, [])
+            self.assertEqual(result.diff_path.read_text(encoding="utf-8"), "")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -110,6 +110,7 @@ class PassThroughTests(unittest.TestCase):
         conflicts = [finding for finding in findings if finding.rule_id == "QVM009"]
         self.assertTrue(any("Host physical range" in finding.message for finding in conflicts))
         self.assertTrue(all(finding.severity == "critical" for finding in conflicts))
+        self.assertFalse(any(finding.rule_id == "QVM022" for finding in findings))
 
     def test_same_guest_interrupt_without_host_vector_is_not_a_conflict(self) -> None:
         system = lint_bodies(
@@ -187,6 +188,42 @@ class PassThroughTests(unittest.TestCase):
             any("Host interrupt vector 58" in finding.message for finding in findings)
         )
 
+    def test_memory_and_io_ranges_are_separate_address_spaces(self) -> None:
+        system = lint_bodies(
+            [
+                (
+                    "a.qvmconf",
+                    BASE.format(
+                        name="guest-a",
+                        extra="pass\n    loc mem:0x1000,0x100,rw",
+                    ),
+                ),
+                (
+                    "b.qvmconf",
+                    BASE.format(
+                        name="guest-b",
+                        extra="pass\n    loc io:0x1000,0x100,rw",
+                    ),
+                ),
+            ]
+        )
+        self.assertFalse(any(finding.rule_id == "QVM009" for finding in lint(system)))
+
+    def test_host_location_prefix_is_stripped(self) -> None:
+        system = lint_bodies(
+            [
+                (
+                    "a.qvmconf",
+                    BASE.format(
+                        name="guest-a",
+                        extra="pass\n    loc mem:0x2000,0x1000,rw=mem:0x1000",
+                    ),
+                )
+            ]
+        )
+        loc = system.vms[0].passthrough[0].loc
+        self.assertEqual(loc.host_start, 0x1000)
+
     def test_multiple_loc_options_in_one_pass_are_checked(self) -> None:
         system = lint_bodies(
             [
@@ -210,10 +247,12 @@ class PassThroughTests(unittest.TestCase):
                 ),
             ]
         )
-        findings = [finding for finding in lint(system) if finding.rule_id == "QVM009"]
+        findings = lint(system)
+        conflicts = [finding for finding in findings if finding.rule_id == "QVM009"]
         self.assertTrue(
-            any("0xfe300000" in finding.message for finding in findings)
+            any("0xfe300000" in finding.message for finding in conflicts)
         )
+        self.assertFalse(any(finding.rule_id == "QVM022" for finding in findings))
 
     def test_same_device_id_range_across_vms_is_critical(self) -> None:
         system = lint_bodies(

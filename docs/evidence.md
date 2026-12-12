@@ -32,11 +32,14 @@ QVM Guard models `cluster`/`runmask` assignments and intersects the resulting pC
 Severity is criticality-aware:
 
 - **critical** when a best-effort vCPU is at or above a safety vCPU's priority on the same pCPU;
+- **warning** when safety and best-effort share a pCPU but safety is above them — the priority order is correct, but sharing can still add interference;
+- **warning** when a safety or best-effort vCPU has no explicit `sched` priority, because the default cannot be compared safely;
 - **warning** when only best-effort vCPUs share a pCPU;
 - **critical** for multiple safety vCPUs with different priorities, **warning** if their priorities match;
 - with no `criticality` map, different priorities or multiple VMs are critical.
 
-The demo makes the consequence explicit: a best-effort VM at priorities 12/11 preempts the safety VM at priority 10 on a pCPU that is only 90% utilised. The safety job completes at 900 µs against a 500 µs deadline. The fixer isolates the best-effort vCPUs; the checked-in reference re-prioritises them instead.
+The demo makes the consequence explicit: a best-effort VM at priorities 12/11 preempts the safety VM at priority 10 on a pCPU that is only 90% utilised. The safety job completes at 900 µs against a 500 µs deadline. The fixer isolates the best-effort vCPUs; the checked-in reference also uses isolation.
+
 
 ### QVM008 — guest RAM above the host budget
 
@@ -60,7 +63,7 @@ QVM009 is critical when:
 - the same explicit host interrupt vector is passed to two VMs;
 - the same device ID range is passed to two VMs.
 
-Guest interrupt numbers are per-VM. Two guests may both use guest IRQ 57 safely; only an explicitly pinned **host** vector is a cross-VM conflict. An early version got this wrong and flagged guest IRQ numbers; the rule now keys only on `host_vector`, and a test covers both cases.
+Memory-mapped `mem:` ranges and x86 `io:` port ranges are tracked separately; overlapping numbers in those two address spaces are not a conflict. Guest interrupt numbers are per-VM. Two guests may both use guest IRQ 57 safely; only an explicitly pinned **host** vector is a cross-VM conflict. An early version got this wrong and flagged guest IRQ numbers; the rule now keys only on `host_vector`, and tests cover both cases.
 
 ### QVM028 — shared emulated-vdev backing file
 
@@ -125,7 +128,7 @@ Relevant QNX documentation:
 | Repeated scalar options | QVM022 warning; QVM Guard **assumes** the last value wins and says so |
 | `$env{var}`, `$asinfo_start{name}`, `$asinfo_length{name}` | Resolved from the environment / `host.json`; unresolved tokens reported as QVM026 |
 | x86-only vs ARM-only vdevs | QVM024/QVM025 when `host.json` declares `arch` |
-| `[blob_type] pass` with `loc`/`intr` | Parsed in block and inline forms; cross-VM host conflicts are QVM009 |
+| `[blob_type] pass` with `loc`/`intr` | Parsed in block and inline forms; repeated `loc`/`intr` in one pass accumulate, and cross-VM host conflicts are QVM009 |
 | `vdev hostdev` is an emulated backend | QVM028 warning for a shared writable path, not QVM009 |
 
 ## Why `qvm dryrun` is not enough
@@ -144,7 +147,7 @@ This is the system-level gap QVM Guard fills. The optional `qnx/validate-with-qv
 
 ## Verification
 
-- 61 unit tests, including a 1-to-1 failing/passing fixture matrix for all 28 rules and affinity/migration scenarios.
+- 71 unit tests, including a 1-to-1 failing/passing fixture matrix for all 28 rules and affinity/migration scenarios.
 - QNX's documented VM configuration example is parsed with zero critical/error/warning findings.
 - Fuzzing: 1,000,000 parser inputs and 10,000 model inputs, 0 crashes (fixed seed).
 - SARIF 2.1.0 output for GitHub Code Scanning.
@@ -154,7 +157,7 @@ This is the system-level gap QVM Guard fills. The optional `qnx/validate-with-qv
 
 QNX vCPUs can be pinned to a cluster/runmask or allowed to float across a set of pCPUs. `examples/affinity-starvation/` models the dangerous case: the safety VM's vCPU is pinned to pCPU 0, while two best-effort infotainment vCPUs have affinity `{0,1}` and higher priorities. The global scheduler runs the infotainment vCPUs on pCPU 0 and 1; pCPU 3 sits idle; safety waits 350 µs, runs from 350 to 550 µs, and misses its 500 µs deadline on all 10 jobs. The fix pins the infotainment vCPUs to pCPU 1 and 3 and keeps the safety VM on pCPU 0.
 
-This is the hypervisor placement layer above thread-level scheduling. Scheduloscope's v1 explicitly does not model SMP/affinity; QVM Guard does.
+This is the hypervisor placement layer above thread-level scheduling. Thread-level schedulability analysis addresses the guest; QVM Guard addresses the platform placement.
 
 ## Compatibility fixture
 
@@ -166,16 +169,16 @@ This is the guard against a linter that only understands its own synthetic confi
 
 `examples/mixed-criticality/` contains three realistic `.qvmconf` files and a synthetic host manifest:
 
-- `safety-vm`: 2 vCPUs on pCPU 0/1, priority 10, 2 GB.
-- `infotainment-vm`: 2 vCPUs both on pCPU 0, priorities 12 and 11 (above safety's 10), 14 GB.
-- `cluster-vm`: 2 vCPUs on pCPU 6/7, ~1 GB, shares `/dev/hd1t178` as an emulated backend with infotainment.
+- `safety-vm`: 2 vCPUs on pCPU 0/1, priority 10, 2 GiB.
+- `infotainment-vm`: 2 vCPUs both on pCPU 0, priorities 12 and 11 (above safety's 10), 14 GiB.
+- `cluster-vm`: 2 vCPUs on pCPU 6/7, ~1 GiB, shares `/dev/hd1t178` as an emulated backend with infotainment.
 
 Expected findings:
 
 | Rule | Severity | Why |
 |---|---|---|
 | QVM004 | critical | pCPU 0 is shared by three vCPUs; best-effort vCPUs outrank safety |
-| QVM008 | error | 2 GB + 14 GB + ~1 GB > 15 GiB budget (16 GiB host − 1 GiB reserve) |
+| QVM008 | error | 2 GiB + 14 GiB + ~1 GiB > 15 GiB budget (16 GiB host − 1 GiB reserve) |
 | QVM028 | warning | `/dev/hd1t178` backs emulated vdevs in two VMs |
 
 With `workloads.json`, pCPU 0 must supply 200 + 350 + 350 = 900 µs per 1 ms period — 90%, not 110%. The best-effort infotainment vCPUs (priorities 12/11) run before `safety-vm/vCPU0` (priority 10); safety runs from 700 to 900 µs and misses its 500 µs deadline on all 10 jobs. The jobs are late, not unfinished. The fixed placement reports zero deadline misses.

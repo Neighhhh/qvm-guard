@@ -17,3 +17,35 @@ qvm-guard = "qvm_guard.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.data-files]
+"share/qvm-guard/examples/mixed-criticality" = [
+  "examples/mixed-criticality/*.qvmconf",
+  "examples/mixed-criticality/*.json",
+  "examples/mixed-criticality/README.md",
+]
+"share/qvm-guard/examples/mixed-criticality/vm/images" = [
+  "examples/mixed-criticality/vm/images/*",
+]
+"share/qvm-guard/examples/mixed-criticality-fixed" = [
+  "examples/mixed-criticality-fixed/*.qvmconf",
+  "examples/mixed-criticality-fixed/*.json",
+  "examples/mixed-criticality-fixed/README.md",
+]
+"share/qvm-guard/examples/mixed-criticality-fixed/vm/images" = [
+  "examples/mixed-criticality-fixed/vm/images/*",
+]
+"share/qvm-guard/examples/affinity-starvation" = [
+  "examples/affinity-starvation/*.qvmconf",
+  "examples/affinity-starvation/*.json",
+]
+"share/qvm-guard/examples/affinity-starvation/vm/images" = [
+  "examples/affinity-starvation/vm/images/*",
+]
+"share/qvm-guard/examples/affinity-starvation-fixed" = [
+  "examples/affinity-starvation-fixed/*.qvmconf",
+  "examples/affinity-starvation-fixed/*.json",
+]
+"share/qvm-guard/examples/affinity-starvation-fixed/vm/images" = [
+  "examples/affinity-starvation-fixed/vm/images/*",
+]

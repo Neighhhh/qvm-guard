@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import sysconfig
 from pathlib import Path
 
 from . import __version__
@@ -120,15 +121,22 @@ def _cmd_fix(args) -> int:
 
 def _find_examples(scenario: str = "mixed") -> Path:
     name = "affinity-starvation" if scenario == "affinity" else "mixed-criticality"
+    data_roots = {
+        Path(sysconfig.get_path("data")),
+        Path.home() / ".local",
+    }
     candidates = [
         Path("examples") / name,
         Path.cwd() / "examples" / name,
         Path(__file__).resolve().parents[2] / "examples" / name,
+        *(root / "share" / "qvm-guard" / "examples" / name for root in data_roots),
     ]
     for candidate in candidates:
         if candidate.is_dir():
             return candidate
-    raise FileNotFoundError(f"examples/{name} not found; run from the repo root")
+    raise FileNotFoundError(
+        f"examples/{name} not found; reinstall qvm-guard or run from the repo root"
+    )
 
 
 def _cmd_host(args) -> int:

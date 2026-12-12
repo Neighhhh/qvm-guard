@@ -28,6 +28,22 @@ After fix — scheduling what-if:
 
 The fixer moves infotainment to pCPU 2/3, reassigns `/dev/hd1t178` to `/dev/hd1t179`, and reduces infotainment RAM by 2 GiB. `demo-out/fixed/diff.patch` contains only the changed lines; comments and formatting are retained.
 
+## Installed wheel
+
+The demo examples are packaged as data files, so the demo works outside the repo:
+
+```bash
+python3 -m pip wheel . -w /tmp/qvmwheel --no-deps
+python3 -m venv /tmp/qvm-venv
+/tmp/qvm-venv/bin/pip install /tmp/qvmwheel/qvm_guard-*.whl
+cd /tmp
+/tmp/qvm-venv/bin/qvm-guard demo --out /tmp/qvm-wheel-demo
+```
+
+Observed: the same `1 critical, 1 error, 1 warning` result, a clean fixed
+placement, and no deadline misses, with examples read from
+`/tmp/qvm-venv/share/qvm-guard/examples/`.
+
 ## Unit tests and 1-to-1 rule matrix
 
 ```bash
@@ -37,7 +53,7 @@ python3 -m unittest discover -s tests -q
 Observed:
 
 ```
-Ran 61 tests
+Ran 71 tests
 OK
 ```
 
@@ -54,7 +70,7 @@ Observed:
 ```
 parser: 1,000,000 inputs, 0 crashes
 model:  10,000 inputs, 0 crashes
-elapsed: 87.4s
+elapsed: 105.6s
 ```
 
 The parser fuzz corpus includes comments, quotes, braces, invalid numbers, substitutions, `cpu`/`vdev`/`pass` contexts, and random tokens. The model fuzz corpus exercises `build_system` against the same inputs.
@@ -177,8 +193,8 @@ Observed: safety on pCPU 0, infotainment on pCPU 1/3, cluster on pCPU 2; no dead
 
 ## Runtime evidence
 
-We did not have a QNX Hypervisor host in this environment, so no `qvm` transcript is claimed. `qnx/runtime/check-host.sh` reports Arch Linux with no `vmx`/`svm` flag and no `/dev/kvm`; `qvm` cannot run here. `qnx/validate-with-qvm.sh` is provided for a real host, and `qnx/runtime/` documents the QNX SDP + `mkqnximage` path. A no-charge non-commercial QNX SDP 8.0 license was obtained, but the QNX boot/`qvm` run is not part of the submitted evidence.
+No `qvm` transcript is claimed. `qnx/runtime/check-host.sh` describes the hardware-virtualization capabilities `qvm` needs, and `qnx/validate-with-qvm.sh` captures the real run on a supported host or board. The submitted evidence is the static model, tests, and host-side scheduler.
 
 ## Static report screenshots
 
-`docs/report.png`, `docs/report-fixed.png`, `docs/report-affinity.png`, and `docs/thumbnail.png` were captured from the generated HTML report with headless Chromium. The thumbnail is a crop of the broken report's scheduling section showing 90% utilization and 10 safety misses.
+`docs/report.png`, `docs/report-fixed.png`, `docs/report-affinity.png`, and `docs/thumbnail.png` were captured from the generated HTML report with headless Chromium. The thumbnail is a crop of the broken report's scheduling section showing 90% utilization, the 10 safety misses, and the safety-vm row with its 900 µs response time.

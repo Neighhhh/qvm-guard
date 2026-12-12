@@ -19,7 +19,7 @@ python3 -m pip install -e .
 qvm-guard demo
 ```
 
-The sample is a three-VM automotive system. pCPU 0 runs safety at priority 10 and two infotainment vCPUs at priorities 12/11. Demand is only **90%** of the 1 ms period (200 + 350 + 350 µs), but safety has a **500 µs deadline** and cannot start until 700 µs:
+The demo examples are packaged with the wheel, so this works from an installed copy as well as from the repo. The sample is a three-VM automotive system. pCPU 0 runs safety at priority 10 and two infotainment vCPUs at priorities 12/11. Demand is only **90%** of the 1 ms period (200 + 350 + 350 µs), but safety has a **500 µs deadline** and cannot start until 700 µs:
 
 ```
 1 critical, 1 error, 1 warning, 0 info
@@ -28,7 +28,7 @@ safety-vm/vCPU0 [safety] prio 10 pCPU 0 200/1000us 10/10 job(s) missed (10 late,
 Safety-critical misses: 10
 ```
 
-The report makes the timing visible: safety runs from 700 to 900 µs and misses the 500 µs deadline on every job. It finishes late; it does not hang. The other findings are a 17 GB guest total against a 15 GiB budget (16 GiB host minus a 1 GiB reserve) and two emulated vdevs sharing `/dev/hd1t178` as a backing file.
+The report makes the timing visible: safety runs from 700 to 900 µs and misses the 500 µs deadline on every job. It finishes late; it does not hang. The other findings are a 17 GiB guest total against a 15 GiB budget (16 GiB host minus a 1 GiB reserve) and two emulated vdevs sharing `/dev/hd1t178` as a backing file.
 
 The demo then applies fixes and re-simulates. Outputs:
 
@@ -38,7 +38,7 @@ The demo then applies fixes and re-simulates. Outputs:
 
 ### Two valid fixes
 
-**Re-prioritise:** keep both VMs on pCPU 0, put safety above infotainment, and leave room in RAM. This is the checked-in reference in [`examples/mixed-criticality-fixed/`](examples/mixed-criticality-fixed/). pCPU 0 stays at 90% and no deadlines are missed:
+**Isolate:** keep safety on pCPU 0/1 and move infotainment to pCPU 2/3. This is what `qvm-guard fix` produces automatically using the host `criticality` map, and it is the checked-in reference in [`examples/mixed-criticality-fixed/`](examples/mixed-criticality-fixed/). It also moves the duplicate disk to `/dev/hd1t179` and trims the largest RAM region to fit. The result is clean:
 
 ```bash
 qvm-guard simulate examples/mixed-criticality-fixed \
@@ -46,9 +46,9 @@ qvm-guard simulate examples/mixed-criticality-fixed \
   --workloads examples/mixed-criticality-fixed/workloads.json
 ```
 
-**Isolate:** keep safety on pCPU 0/1 and move infotainment to pCPU 2/3. This is what `qvm-guard fix` produces automatically using the host `criticality` map. It also moves the duplicate disk to `/dev/hd1t179` and trims the largest RAM region to fit. Choose this when the safety case forbids sharing a pCPU at all.
+**Re-prioritise:** keep both VMs on pCPU 0, put safety above infotainment, and leave room in RAM. Deadlines are met, but QVM004 remains a warning because the safety vCPU still shares a pCPU. Use this only if that sharing is explicitly part of the safety case.
 
-The fixer is deliberately narrow. It copies the original file and edits only the lines it can justify — affinity, `hostdev`, and `ram` — preserving comments, ordering, and formatting. It does not silently rewrite a config or invent pass-through options.
+The fixer is deliberately narrow. It copies the original file and edits only the lines it can justify — affinity, `hostdev`, and `ram` — preserving comments, ordering, and formatting. It only moves vCPUs when QVM004 is present, so a clean config is left untouched. It does not silently rewrite a config or invent pass-through options.
 
 ## Scheduling what-if
 
@@ -99,7 +99,7 @@ Exit codes: `0` clean/info, `1` warnings, `2` errors/critical; `simulate` return
 | QVM001 | error | `system` must be present and first |
 | QVM002 | error | `ram`/`rom` before `load` |
 | QVM003 | warning | vCPU count exceeds host pCPU count |
-| QVM004 | critical/warning | vCPUs share a pCPU; critical for unsafe priority order or without a `criticality` map |
+| QVM004 | critical/warning | vCPUs share a pCPU; critical for an unsafe priority order, warning for other sharing or unspecified safety priority |
 | QVM005 | error | undefined cluster or out-of-range runmask |
 | QVM006 | error | priority outside 1–255 |
 | QVM007 | error | guest memory regions overlap inside one VM |
@@ -146,7 +146,7 @@ python3 -m unittest discover -s tests -v
 make fuzz
 ```
 
-- **61 tests** cover the parser, pass-through model, 28-rule matrix, scheduling, affinity/migration, fixer, CLI, host manifest, QNX's documented example, and the dryrun contrast.
+- **71 tests** cover the parser, pass-through model, 28-rule matrix, scheduling, affinity/migration, fixer, CLI, host manifest, QNX's documented example, and the dryrun contrast.
 - **Every rule** QVM001–QVM028 has a minimal failing and passing fixture in `tests/test_rule_matrix.py`.
 - **Fuzzing:** fixed-seed runs over 1,000,000 parser inputs and 10,000 model inputs with 0 crashes.
 - **SARIF 2.1.0** output works with GitHub Code Scanning and other SARIF consumers.
@@ -157,7 +157,7 @@ Observed commands and outputs are in [`docs/verification.md`](docs/verification.
 
 QVM Guard is a host-side analyzer. The static lint, report, fixer, and scheduler need no QNX runtime, and the demo does not boot a guest.
 
-We do **not** claim a `qvm` run. This development host has no `vmx`/`svm` flag and no `/dev/kvm`, so QNX Hypervisor cannot run on it; a QNX SDP 8.0 license was obtained, but the SDP/hosted-runtime step is not part of the submitted evidence. `qnx/runtime/` documents both the Colab QNX-boot path and the KVM/board path, and `qnx/validate-with-qvm.sh` is provided for a real hypervisor-capable host. No `qvm` transcript is fabricated.
+No `qvm` run or QNX boot is claimed for this submission. The environment used for development does not expose hardware virtualization, so the evidence here is the static model, the test suite, and the host-side scheduler. `qnx/runtime/` documents optional QNX paths for a supported KVM/board host, and `qnx/validate-with-qvm.sh` can capture real `qvm` evidence there. No runtime transcript is fabricated.
 
 - Category: **Developer Tooling & Host Tools**
 - Bonus target: **Best Codelab / Tutorial**

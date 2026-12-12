@@ -6,16 +6,16 @@ A synthetic but realistic three-VM automotive QNX Hypervisor system used by QVM 
 
 | File | VM | Guest | vCPUs | RAM | Host path |
 |---|---|---|---|---|---|
-| `safety.qvmconf` | `safety-vm` | QNX OS for Safety | 2, pCPU 0/1, priority 10 | 2 GB | — |
-| `infotainment.qvmconf` | `infotainment-vm` | Linux/Android | 2, both pCPU 0, priorities 12/11 | 14 GB | `/dev/hd1t178` |
-| `cluster.qvmconf` | `cluster-vm` | QNX instrument cluster | 2, pCPU 6/7, priority 8 | ~1 GB | `/dev/hd1t178` |
+| `safety.qvmconf` | `safety-vm` | QNX OS for Safety | 2, pCPU 0/1, priority 10 | 2 GiB | — |
+| `infotainment.qvmconf` | `infotainment-vm` | Linux/Android | 2, both pCPU 0, priorities 12/11 | 14 GiB | `/dev/hd1t178` |
+| `cluster.qvmconf` | `cluster-vm` | QNX instrument cluster | 2, pCPU 6/7, priority 8 | ~1 GiB | `/dev/hd1t178` |
 
 `host.json` describes a synthetic 8-pCPU, 16 GiB host with a 1 GiB host reserve, clusters `_cpu-0` … `_cpu-7`, and three host paths. Guest budget is therefore 15 GiB.
 
 ## Planted bugs
 
 1. **Priority inversion on pCPU 0.** The two infotainment vCPUs run at priorities 12/11, above `safety-vm/vCPU0` at priority 10. pCPU 0 is only 90% utilised (200 + 350 + 350 µs per 1 ms), but the safety vCPU cannot start until 700 µs and finishes at 900 µs — after its 500 µs deadline. Under 100% utilisation is not enough; priority order still matters.
-2. **Memory overcommit.** 2 GB + 14 GB + ~1 GB = 17 GB against a 15 GiB guest budget (16 GiB host minus 1 GiB reserve).
+2. **Memory overcommit.** 2 GiB + 14 GiB + ~1 GiB = 17 GiB against a 15 GiB guest budget (16 GiB host minus 1 GiB reserve).
 3. **Shared vdev backing file.** `/dev/hd1t178` backs emulated `virtio-blk` devices in infotainment and cluster. This is not physical pass-through; concurrent writes can still corrupt the file (QVM028 warning).
 
 The guest-image paths are present as empty placeholders under `vm/images/`, so the `load` path check is exercised without missing-file warnings.
@@ -54,9 +54,9 @@ The exit code for `qvm-guard simulate` is 2 because the safety-critical task mis
 
 ## Two ways to fix it
 
-**Re-prioritise (checked in under `../mixed-criticality-fixed/`).** Keep both VMs on pCPU 0, raise safety to priority 20 and lower infotainment to 5/4. pCPU 0 remains 90% utilised; safety completes at 200 µs and infotainment still fits by 900 µs. No deadline misses.
+**Isolate (checked in under `../mixed-criticality-fixed/`, and what `qvm-guard fix` does automatically).** Keep safety on pCPU 0/1 and move the infotainment vCPUs to pCPU 2/3. This is the conservative fix when sharing a pCPU with a safety VM is not acceptable.
 
-**Isolate (what `qvm-guard fix` does automatically).** Keep safety on pCPU 0/1 and move the infotainment vCPUs to pCPU 2/3. This is the conservative fix when sharing a pCPU with a safety VM is not acceptable.
+**Re-prioritise (alternative).** Keep both VMs on pCPU 0, raise safety above infotainment, and leave RAM headroom. Deadlines are met, but QVM004 remains a warning because safety still shares a pCPU. Use this only when that sharing is explicitly part of the safety case.
 
 ```bash
 qvm-guard fix . --host host.json --root . --out fixed

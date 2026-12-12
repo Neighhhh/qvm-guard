@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 from . import __version__
@@ -57,14 +58,16 @@ def _artifact_uri(file: str | None) -> str:
 
 
 def render_sarif(system: HypervisorSystem, findings: list[Finding]) -> str:
-    rules = [
-        {
+    help_uri = os.environ.get("QVM_GUARD_HELP_URI")
+    rules = []
+    for rule_id, title in RULE_TITLES.items():
+        rule = {
             "id": rule_id,
             "shortDescription": {"text": title},
-            "helpUri": "https://github.com/qvm-guard/qvm-guard/blob/main/docs/evidence.md",
         }
-        for rule_id, title in RULE_TITLES.items()
-    ]
+        if help_uri:
+            rule["helpUri"] = help_uri
+        rules.append(rule)
     rule_index = {rule["id"]: index for index, rule in enumerate(rules)}
 
     results = []
@@ -99,7 +102,6 @@ def render_sarif(system: HypervisorSystem, findings: list[Finding]) -> str:
                         "name": "qvm-guard",
                         "version": __version__,
                         "semanticVersion": __version__,
-                        "informationUri": "https://github.com/qvm-guard/qvm-guard",
                         "rules": rules,
                     }
                 },

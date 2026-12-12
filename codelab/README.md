@@ -2,7 +2,7 @@
 
 ## Catch a mixed-criticality QNX Hypervisor bug in 10 minutes
 
-This codelab takes a three-VM automotive hypervisor configuration with two subtle bugs and shows how to catch the config problem, see the deadline miss it causes, and repair it before boot.
+This codelab takes a three-VM automotive hypervisor configuration with three planted bugs (priority inversion, memory overcommit, and a shared emulated-vdev backing file) and shows how to catch the config problem, see the deadline miss it causes, and repair it before boot.
 
 **You need:** Python 3.10+ and this repository. No QNX installation is required for the static lab or the scheduling what-if; a QNX Hypervisor host is optional for the `qvm` dry-run step.
 

@@ -136,7 +136,7 @@ of scope; the report states this explicitly.
 | QVM001 | error | `system` must be the first entry and present |
 | QVM002 | error | `ram`/`rom` must appear before `load` |
 | QVM003 | warning | vCPU count exceeds host pCPU count |
-| QVM004 | critical/warning | multiple vCPUs pinned to the same pCPU; critical when a best-effort priority is at or above safety |
+| QVM004 | critical/warning | multiple vCPUs pinned to one pCPU; critical for unsafe priority order, warning for other safety sharing or unspecified priority |
 | QVM005 | error | `cluster`/`runmask` references an undefined pCPU or cluster |
 | QVM006 | error | scheduling priority outside 1–255 |
 | QVM007 | error | guest RAM/ROM/reserve ranges overlap inside one VM |
@@ -195,7 +195,7 @@ A self-contained static HTML file:
 
 Deterministic fixes only:
 
-- Reassign a conflicting vCPU cluster to a free pCPU cluster.
+- Reassign a conflicting vCPU cluster to a free pCPU cluster only when QVM004 is present; a clean config is not rewritten.
 - Prefer keeping a `safety` VM on its pCPU (from the host `criticality` map) and move the best-effort vCPUs.
 - Move a duplicate writable vdev `hostdev` to a free device of the same type.
 - Trim RAM in MiB-aligned steps to fit the host budget.
@@ -207,14 +207,14 @@ Pass-through conflicts are reported but not rewritten: choosing which VM loses a
 
 `examples/mixed-criticality/` models a typical automotive system:
 
-- `safety.qvmconf`: QNX OS for Safety, 2 vCPUs pinned to pCPU 0 and 1, priority 10, 2 GB.
-- `infotainment.qvmconf`: Linux/Android guest, both vCPUs mistakenly pinned to pCPU 0 with priorities 12 and 11, above the safety VM's priority 10, 14 GB.
-- `cluster.qvmconf`: QNX instrument cluster, 2 vCPUs on pCPU 6 and 7, 1 GB, shares `/dev/hd1t178` with infotainment.
+- `safety.qvmconf`: QNX OS for Safety, 2 vCPUs pinned to pCPU 0 and 1, priority 10, 2 GiB.
+- `infotainment.qvmconf`: Linux/Android guest, both vCPUs mistakenly pinned to pCPU 0 with priorities 12 and 11, above the safety VM's priority 10, 14 GiB.
+- `cluster.qvmconf`: QNX instrument cluster, 2 vCPUs on pCPU 6 and 7, 1 GiB, shares `/dev/hd1t178` with infotainment.
 
 Expected findings:
 
 - QVM004 critical: infotainment vCPUs share pCPU 0 with the safety vCPU, and their higher priorities let them preempt it.
-- QVM008 error: 2 + 14 + 1 = 17 GB > 15 GiB guest budget (16 GiB host minus 1 GiB reserve).
+- QVM008 error: 2 + 14 + 1 = 17 GiB > 15 GiB guest budget (16 GiB host minus 1 GiB reserve).
 - QVM028 warning: `/dev/hd1t178` is the writable backing path for emulated vdevs in both infotainment and cluster.
 
 `workloads.json` adds a periodic workload per vCPU:
@@ -227,9 +227,9 @@ Expected findings:
 
 On the broken placement, pCPU 0 must supply 200 + 350 + 350 = 900 µs per 1 ms period — 90% utilisation, not 110%. The best-effort infotainment vCPUs (priorities 12 and 11) run before `safety-vm/vCPU0` (priority 10); safety runs from 700 to 900 µs and misses its 500 µs deadline on all 10 jobs. The jobs are late, not unfinished. Re-prioritising or isolating produces zero misses.
 
-`examples/mixed-criticality-fixed/` keeps the infotainment vCPUs on pCPU 0 but lowers them below the safety VM, reduces RAM to 11 GB, keeps the cluster on `/dev/hd1t178`, and moves infotainment to `/dev/hd1t179`. The alternative isolation fix is what `qvm-guard fix` produces from the broken config.
+`examples/mixed-criticality-fixed/` isolates the infotainment vCPUs on pCPU 2/3, reduces RAM to 11 GiB, keeps the cluster on `/dev/hd1t178`, and moves infotainment to `/dev/hd1t179`. This matches the isolation that `qvm-guard fix` produces from the broken config. Keeping both VMs on pCPU 0 with safety above infotainment also meets deadlines, but leaves a QVM004 warning about sharing.
 
-A second scenario, `examples/affinity-starvation/`, models multi-pCPU affinity: the safety vCPU is pinned to pCPU 0, two best-effort vCPUs have affinity `{0,1}`, and pCPU 3 is idle. The global scheduler runs the best-effort vCPUs on pCPU 0/1, delaying safety past its 500 µs deadline while pCPU 3 stays idle; the fix gives each best-effort vCPU its own pCPU. This is the layer Scheduloscope's single-core v1 does not model.
+A second scenario, `examples/affinity-starvation/`, models multi-pCPU affinity: the safety vCPU is pinned to pCPU 0, two best-effort vCPUs have affinity `{0,1}`, and pCPU 3 is idle. The global scheduler runs the best-effort vCPUs on pCPU 0/1, delaying safety past its 500 µs deadline while pCPU 3 stays idle; the fix gives each best-effort vCPU its own pCPU. This is the hypervisor placement layer above thread-level scheduling; a single-core thread analyzer cannot represent pCPU 0 vs pCPU 3 or the affinity set `{0,1}`.
 
 ## Plan
 

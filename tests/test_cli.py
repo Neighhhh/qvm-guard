@@ -193,6 +193,28 @@ class CliTests(unittest.TestCase):
         self.assertGreater(payload["summary"]["missed"], 0)
         self.assertEqual(payload["summary"]["safety_missed"], 0)
 
+    def test_report_lists_pass_through_resources(self) -> None:
+        contrast = REPO_ROOT / "examples" / "dryrun-contrast"
+        with tempfile.TemporaryDirectory() as temporary:
+            report = Path(temporary) / "report.html"
+            with contextlib.redirect_stdout(io.StringIO()):
+                code = main(
+                    [
+                        "report",
+                        str(contrast),
+                        "--host",
+                        str(contrast / "host.json"),
+                        "--root",
+                        str(contrast),
+                        "--html",
+                        str(report),
+                    ]
+                )
+            self.assertEqual(code, 2)
+            html = report.read_text(encoding="utf-8")
+            self.assertIn("Pass-through resources", html)
+            self.assertIn("pass intr 58=57", html)
+
     def test_report_with_workloads_includes_simulation(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             report = Path(temporary) / "report.html"

@@ -295,11 +295,19 @@ def _parse_pass_loc(raw: str) -> PassLoc:
             length = parse_length(parts[1])
         except ValueError:
             pass
+    if kind == "io" and length is None and guest_start is not None:
+        # `pass loc io:4` is a single port unless a length follows.
+        length = 1
 
     host_start = None
     if host:
+        host_value = host
+        for prefix in ("mem:", "io:"):
+            if host_value.startswith(prefix):
+                host_value = host_value[len(prefix) :]
+                break
         try:
-            host_start = parse_address(host)
+            host_start = parse_address(host_value)
         except ValueError:
             pass
 

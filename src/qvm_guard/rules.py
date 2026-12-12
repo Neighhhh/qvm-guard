@@ -188,25 +188,48 @@ def rule_vcpu_pinning(system: HypervisorSystem) -> list[Finding]:
 
         if safety and best_effort:
             safety_priorities = {vcpu.priority for _, vcpu in safety}
-            best_priorities = {vcpu.priority for _, vcpu in best_effort}
-            best_at_or_above = any(
-                (best or 0) >= (safe or 0)
-                for best in best_priorities
-                for safe in safety_priorities
-            )
-            if not best_at_or_above:
-                # Safety is above the best-effort vCPUs. This is a documented
-                # sharing design, not a priority inversion; isolation remains
-                # the safer choice when the safety case requires it.
-                continue
-            severity = "critical"
-            reason = (
-                "Best-effort vCPUs are at or above the safety vCPU's priority and can starve it."
-            )
+            best_all = {vcpu.priority for _, vcpu in best_effort}
+            best_priorities = {priority for priority in best_all if priority is not None}
+            if None in safety_priorities:
+                severity = "warning"
+                reason = (
+                    "A safety vCPU has no explicit 'sched' priority; verify qvm's default "
+                    "against the best-effort priorities."
+                )
+            elif None in best_all:
+                severity = "warning"
+                reason = (
+                    "A best-effort vCPU has no explicit 'sched' priority; verify qvm's "
+                    "default against the safety vCPU."
+                )
+            else:
+                best_at_or_above = any(
+                    best >= safe
+                    for best in best_priorities
+                    for safe in safety_priorities
+                )
+                if best_at_or_above:
+                    severity = "critical"
+                    reason = (
+                        "Best-effort vCPUs are at or above the safety vCPU's priority "
+                        "and can starve it."
+                    )
+                else:
+                    severity = "warning"
+                    reason = (
+                        "Safety is above the best-effort vCPUs, but sharing a pCPU can "
+                        "still add interference; isolation is safer."
+                    )
         elif safety and not best_effort:
             priorities = {vcpu.priority for _, vcpu in safety}
-            severity = "critical" if len(priorities) > 1 else "warning"
-            reason = "Multiple safety vCPUs share one pCPU; verify their deadlines."
+            if None in priorities:
+                severity = "warning"
+                reason = (
+                    "A safety vCPU has no explicit 'sched' priority; verify its deadline."
+                )
+            else:
+                severity = "critical" if len(priorities) > 1 else "warning"
+                reason = "Multiple safety vCPUs share one pCPU; verify their deadlines."
         elif criticality:
             # All best-effort: priority contention is a warning, not a safety bug.
             severity = "warning"
@@ -415,7 +438,7 @@ def _duplicate_resource_findings(
 
 def rule_pass_through_conflicts(system: HypervisorSystem) -> list[Finding]:
     findings: list[Finding] = []
-    ranges: list[tuple[VM, object, int, int]] = []
+    ranges: dict[str, list[tuple[VM, object, int, int]]] = defaultdict(list)
     pci: dict[str, list[tuple[VM, object]]] = defaultdict(list)
     interrupts: dict[int, list[tuple[VM, object]]] = defaultdict(list)
     devid_ranges: list[tuple[VM, object, int, int]] = []
@@ -425,7 +448,9 @@ def rule_pass_through_conflicts(system: HypervisorSystem) -> list[Finding]:
             for loc in _pass_locations(passthrough):
                 host_range = _location_host_range(loc)
                 if host_range is not None:
-                    ranges.append((vm, passthrough, host_range[0], host_range[1]))
+                    ranges[loc.kind].append(
+                        (vm, passthrough, host_range[0], host_range[1])
+                    )
 
                 if loc.kind == "pci":
                     bdf = loc.host_bdf or loc.guest_bdf
@@ -444,37 +469,40 @@ def rule_pass_through_conflicts(system: HypervisorSystem) -> list[Finding]:
                     # explicitly pinned host vector can collide across guests.
                     interrupts[host_vector].append((vm, passthrough))
 
-    for index, (vm_a, pass_a, start_a, end_a) in enumerate(ranges):
-        for vm_b, pass_b, start_b, end_b in ranges[index + 1 :]:
-            if not (start_a < end_b and start_b < end_a):
-                continue
-            if vm_a is vm_b:
+    for kind, items in sorted(ranges.items()):
+        range_label = "Host physical range" if kind == "mem" else "Host I/O port range"
+        resource = "host physical memory" if kind == "mem" else "host I/O ports"
+        for index, (vm_a, pass_a, start_a, end_a) in enumerate(items):
+            for vm_b, pass_b, start_b, end_b in items[index + 1 :]:
+                if not (start_a < end_b and start_b < end_a):
+                    continue
+                if vm_a is vm_b:
+                    findings.append(
+                        Finding(
+                            "QVM010",
+                            "warning",
+                            f"{range_label} {start_a:#x}-{end_a - 1:#x} is passed through "
+                            f"more than once inside {vm_a.name}.",
+                            file=str(pass_b.source),
+                            line=pass_b.line,
+                            vm=vm_a.name,
+                            fix="Remove the duplicate pass-through region or split it intentionally.",
+                        )
+                    )
+                    continue
                 findings.append(
                     Finding(
-                        "QVM010",
-                        "warning",
-                        f"Host physical range {start_a:#x}-{end_a - 1:#x} is passed through "
-                        f"more than once inside {vm_a.name}.",
+                        "QVM009",
+                        "critical",
+                        f"{range_label} {start_a:#x}-{end_a - 1:#x} is passed through to "
+                        f"{vm_a.name} and {vm_b.name}. Two guests must not control the same "
+                        f"{resource}.",
                         file=str(pass_b.source),
                         line=pass_b.line,
-                        vm=vm_a.name,
-                        fix="Remove the duplicate pass-through region or split it intentionally.",
+                        vm=f"{vm_a.name}, {vm_b.name}",
+                        fix=f"Give each VM a distinct {resource} range, or pass it to only one VM.",
                     )
                 )
-                continue
-            findings.append(
-                Finding(
-                    "QVM009",
-                    "critical",
-                    f"Host physical range {start_a:#x}-{end_a - 1:#x} is passed through to "
-                    f"{vm_a.name} and {vm_b.name}. Two guests must not control the same "
-                    "host physical memory.",
-                    file=str(pass_b.source),
-                    line=pass_b.line,
-                    vm=f"{vm_a.name}, {vm_b.name}",
-                    fix="Give each VM a distinct host-physical range, or pass it to only one VM.",
-                )
-            )
 
     for bdf, owners in sorted(pci.items()):
         _duplicate_resource_findings(f"Host PCI function {bdf}", owners, findings)
@@ -820,6 +848,14 @@ def rule_shadowed_options(system: HypervisorSystem) -> list[Finding]:
         seen: dict[tuple[tuple[str, str], ...], dict[str, int]] = {}
         for directive in vm.directives:
             if directive.option not in SHADOWABLE_OPTIONS:
+                continue
+            if (
+                directive.context
+                and directive.context[-1].kind == "pass"
+                and directive.option in {"loc", "intr"}
+            ):
+                # A pass block may legitimately contain several locations or
+                # interrupts. They accumulate; they do not shadow each other.
                 continue
             context_key = tuple((context.kind, context.name) for context in directive.context)
             per_context = seen.setdefault(context_key, {})

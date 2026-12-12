@@ -3,6 +3,7 @@ from __future__ import annotations
 import html
 import json
 import os
+import re
 import sys
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -233,9 +234,19 @@ def _render_findings(findings: list[Finding]) -> str:
     """
 
 
-def _render_cpu_topology(system: HypervisorSystem) -> str:
+def _render_cpu_topology(system: HypervisorSystem, findings: list[Finding]) -> str:
     pinned: dict[int, list[tuple[VM, VCPU]]] = defaultdict(list)
     floating: list[tuple[VM, VCPU]] = []
+    critical_pcpus: set[int] = set()
+    warning_pcpus: set[int] = set()
+    for finding in findings:
+        if finding.rule_id != "QVM004":
+            continue
+        match = re.search(r"pCPU (\d+)", finding.message)
+        if not match:
+            continue
+        target = critical_pcpus if finding.severity == "critical" else warning_pcpus
+        target.add(int(match.group(1)))
 
     for vm in system.vms:
         for vcpu in vm.vcpus:
@@ -249,7 +260,8 @@ def _render_cpu_topology(system: HypervisorSystem) -> str:
     columns: list[str] = []
     for pcpu in range(system.host.pcpus):
         entries = pinned.get(pcpu, [])
-        conflict = len(entries) > 1
+        conflict = pcpu in critical_pcpus
+        warning = pcpu in warning_pcpus and not conflict
         chips: list[str] = []
         for vm, vcpu in sorted(entries, key=lambda item: (item[1].priority or 0), reverse=True):
             priority = vcpu.priority if vcpu.priority is not None else "default"
@@ -263,14 +275,18 @@ def _render_cpu_topology(system: HypervisorSystem) -> str:
             )
         if not chips:
             chips.append('<div class="chip empty-chip">free</div>')
-        badge = (
-            f'<span class="badge critical">{len(entries)} vCPUs</span>'
-            if conflict
-            else (f'<span class="badge info">{len(entries)} vCPU</span>' if entries else '<span class="badge muted">idle</span>')
-        )
+        if conflict:
+            badge = f'<span class="badge critical">{len(entries)} vCPUs</span>'
+        elif warning:
+            badge = f'<span class="badge warning">{len(entries)} vCPUs</span>'
+        elif entries:
+            badge = f'<span class="badge info">{len(entries)} vCPU</span>'
+        else:
+            badge = '<span class="badge muted">idle</span>'
+        css_class = "conflict" if conflict else ("warning" if warning else "")
         columns.append(
             f"""
-            <div class="cpu-column {'conflict' if conflict else ''}">
+            <div class="cpu-column {css_class}">
               <div class="cpu-head"><span>pCPU {pcpu}</span>{badge}</div>
               {''.join(chips)}
             </div>
@@ -387,6 +403,43 @@ def _render_devices(system: HypervisorSystem) -> str:
       <thead><tr><th>Host path</th><th>Type</th><th>Used by</th><th>Status</th></tr></thead>
       <tbody>{''.join(rows)}</tbody>
     </table>
+    """
+
+
+def _render_passthrough(system: HypervisorSystem) -> str:
+    rows: list[str] = []
+    for vm in system.vms:
+        for passthrough in vm.passthrough:
+            locations = ", ".join(loc.raw for loc in passthrough.locations) or "—"
+            interrupts = (
+                ", ".join(
+                    guest + (f"={host_vector}" if host_vector is not None else "")
+                    for guest, host_vector in passthrough.intrs
+                    if guest is not None
+                )
+                or "—"
+            )
+            rows.append(
+                f"""
+                <tr>
+                  <td>{_e(vm.name)}</td>
+                  <td>{_e(passthrough.blob_type or 'pass')}</td>
+                  <td class="mono">{_e(locations)}</td>
+                  <td class="mono">{_e(interrupts)}</td>
+                </tr>
+                """
+            )
+
+    if not rows:
+        return ""
+
+    return f"""
+    <h2>Pass-through resources</h2>
+    <table>
+      <thead><tr><th>VM</th><th>Type</th><th>Location</th><th>Interrupt (guest=host)</th></tr></thead>
+      <tbody>{''.join(rows)}</tbody>
+    </table>
+    <div class="sim-note">Guest interrupt numbers are per-VM namespaces. Only explicit host vectors can collide across VMs.</div>
     """
 
 
@@ -644,6 +697,7 @@ def render_html(
   .cpu-grid {{ display:grid; grid-template-columns:repeat(8,minmax(0,1fr)); gap:10px; align-items:start; }}
   .cpu-column {{ background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:10px; min-height:92px; }}
   .cpu-column.conflict {{ border-color:rgba(248,81,73,.65); box-shadow:0 0 0 1px rgba(248,81,73,.25) inset; }}
+  .cpu-column.warning {{ border-color:rgba(210,153,34,.65); box-shadow:0 0 0 1px rgba(210,153,34,.25) inset; }}
   .cpu-head {{ display:flex; justify-content:space-between; align-items:center; gap:6px;
     font-size:12px; color:var(--muted); margin-bottom:8px; }}
   .chip {{ background:var(--panel2); border-left:3px solid var(--info); border-radius:7px;
@@ -713,7 +767,7 @@ def render_html(
   {_render_findings(findings)}
 
   <h2>CPU topology</h2>
-  {_render_cpu_topology(system)}
+  {_render_cpu_topology(system, findings)}
 
   <h2>Scheduling what-if</h2>
   {_render_simulation(system, simulation)}
@@ -723,6 +777,8 @@ def render_html(
 
   <h2>Host paths and vdev backends</h2>
   {_render_devices(system)}
+
+  {_render_passthrough(system)}
 
   <footer>
     QVM Guard validates QNX Hypervisor configuration statically. It is not a substitute for booting the system with <span class="mono">qvm</span>.
