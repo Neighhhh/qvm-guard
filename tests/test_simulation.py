@@ -26,9 +26,9 @@ class SimulationTests(unittest.TestCase):
 
         self.assertGreater(result.total_missed, 0)
         missed = {f"{task.vm}/vCPU{task.vcpu}": task for task in result.missed_tasks}
-        self.assertIn("infotainment-vm/vCPU0", missed)
-        self.assertEqual(missed["infotainment-vm/vCPU0"].missed, 10)
-        self.assertEqual(missed["infotainment-vm/vCPU0"].pcpu, 0)
+        self.assertIn("safety-vm/vCPU0", missed)
+        self.assertEqual(missed["safety-vm/vCPU0"].missed, 10)
+        self.assertEqual(missed["safety-vm/vCPU0"].pcpu, 0)
 
     def test_fixed_example_meets_deadlines(self) -> None:
         result = simulate_example("mixed-criticality-fixed")

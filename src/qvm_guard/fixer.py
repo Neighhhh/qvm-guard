@@ -52,7 +52,13 @@ def _apply_vcpu_fixes(system: HypervisorSystem, applied: list[str]) -> None:
         group = entries[pcpu]
         if len(group) < 2:
             continue
-        group.sort(key=lambda item: (item[1].priority or 0), reverse=True)
+        group.sort(
+            key=lambda item: (
+                1 if system.host.criticality.get(item[0].name) == "safety" else 0,
+                item[1].priority or 0,
+            ),
+            reverse=True,
+        )
         for vm, vcpu in group[1:]:
             if not free:
                 applied.append(

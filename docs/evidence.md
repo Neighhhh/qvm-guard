@@ -26,7 +26,7 @@ QNX documents this directly:
 
 > "Multiple vCPUs pinned to a single pCPU may cause unexpected behavior in the guest: timeouts or delays might not behave as expected, or spin loops might never return, etc. Assigning different priorities to the vCPUs might exacerbate the problem; for example, the vCPU might never be allowed to run."
 
-QVM Guard models `cluster`/`runmask` assignments, intersects the resulting pCPU sets, and raises a **critical** finding when vCPUs from different VMs or with different priorities share a pCPU. The fix engine moves the lower-priority vCPUs to free pCPUs.
+QVM Guard models `cluster`/`runmask` assignments, intersects the resulting pCPU sets, and raises a **critical** finding when vCPUs from different VMs or with different priorities share a pCPU. The demo makes the consequence explicit: a best-effort VM at priorities 12/11 preempts the safety VM at priority 10, and the scheduler shows the safety vCPU missing every deadline. The fix engine moves the lower-priority (or misplaced best-effort) vCPUs to free pCPUs.
 
 ### QVM008 — guest RAM above host memory
 
@@ -79,7 +79,38 @@ Relevant QNX documentation:
 - [`cpu` scheduling options](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/vm/cpu.html)
 - [Scheduling in a QNX virtual environment](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/virt/sched.html)
 
-The simulator is covered by tests: the broken demo placement misses 10/10 deadlines for `infotainment-vm/vCPU0`; the fixed placement misses none.
+The simulator is covered by tests: the broken demo placement misses 10/10 deadlines for `safety-vm/vCPU0` because the best-effort infotainment vCPUs have higher priorities; the fixed placement misses none.
+
+## QNX 8.0 parser fidelity
+
+| QNX rule | QVM Guard behavior |
+|---|---|
+| Bare addresses are hexadecimal; bare lengths are decimal | `parse_address` vs `parse_length`; `0x`/`0d` override; malformed values are QVM027 |
+| `ram`/`rom` before `load` | QVM002 |
+| A vdev must be declared before another vdev references it in `intr` | QVM023 |
+| Repeated scalar options are last-write-wins | QVM022 warning; model uses the last value |
+| `$env{var}`, `$asinfo_start{name}`, `$asinfo_length{name}` | Resolved from the environment / `host.json`; unresolved tokens reported as QVM026 |
+| x86-only vs ARM-only vdevs | QVM024/QVM025 when `host.json` declares `arch` |
+
+## Why `qvm dryrun` is not enough
+
+`qvm dryrun` initializes **one VM** and exits before launching the guest. It therefore cannot see a collision between two or three separately valid `.qvmconf` files.
+
+`examples/dryrun-contrast/` contains three files that each lint clean on their own. Combined, they produce:
+
+- QVM004 — two VMs pin a vCPU to pCPU 0 with different priorities.
+- QVM009 — two VMs claim `/dev/qvmdisk0`.
+- QVM003 — three vCPUs on a two-pCPU host.
+
+This is the system-level gap QVM Guard fills. The optional `qnx/validate-with-qvm.sh` can capture the per-VM `dryrun` half on a QNX host; QVM Guard provides the cross-VM half.
+
+## Verification
+
+- 44 unit tests, including a 1-to-1 failing/passing fixture matrix for all 27 rules.
+- QNX's documented VM configuration example is parsed with zero critical/error/warning findings.
+- Fuzzing: 1,000,000 parser inputs and 10,000 model inputs, 0 crashes (fixed seed).
+- SARIF 2.1.0 output for GitHub Code Scanning / GitLab CI.
+- The scheduling what-if is covered by tests: broken placement 10/10 misses, fixed placement 0.
 
 ## Compatibility fixture
 
@@ -92,7 +123,7 @@ This is the guard against a linter that only understands its own synthetic confi
 `examples/mixed-criticality/` contains three realistic `.qvmconf` files and a synthetic host manifest:
 
 - `safety-vm`: 2 vCPUs on pCPU 0/1, priority 10, 2 GB.
-- `infotainment-vm`: 2 vCPUs both on pCPU 0, priorities 5 and 6, 14 GB.
+- `infotainment-vm`: 2 vCPUs both on pCPU 0, priorities 12 and 11 (above the safety VM's 10), 14 GB.
 - `cluster-vm`: 2 vCPUs on pCPU 6/7, 1 GB, shares `/dev/qvmdisk0` with infotainment.
 
 Expected findings:
@@ -104,6 +135,6 @@ Expected findings:
 | QVM009 | critical | `/dev/qvmdisk0` is claimed by two VMs |
 | QVM013 | warning | guest image paths are not present in the example tree |
 
-With `workloads.json`, pCPU 0 must supply 300 + 400 + 400 = 1100 µs per 1 ms period. The scheduler reports `infotainment-vm/vCPU0` missing all 10 deadlines in the 10 ms horizon. The fixed placement reports zero deadline misses.
+With `workloads.json`, pCPU 0 must supply 300 + 400 + 400 = 1100 µs per 1 ms period. The best-effort infotainment vCPUs (priorities 12/11) run before `safety-vm/vCPU0` (priority 10); the safety vCPU gets only 200 µs and misses all 10 deadlines in the 10 ms horizon. The fixed placement reports zero deadline misses.
 
 The fix engine produces a clean configuration with no critical/error findings.

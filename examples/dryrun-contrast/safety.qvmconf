@@ -1,0 +1,15 @@
+# Safety VM: individually valid.
+system safety-vm
+
+ram 0x80000000,1G
+load /vm/images/safety.ifs
+
+cpu cluster _cpu-0 sched 10
+
+vdev ioapic
+    loc 0xf8000000
+    intr apic
+    name safety-ioapic
+vdev ser8250
+    intr safety-ioapic:4
+    name safety-console

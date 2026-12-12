@@ -7,6 +7,20 @@ from pathlib import Path
 from .model import HypervisorSystem, VCPU, VDev, VM
 from .util import format_bytes, sort_key, unique_preserve_order
 
+X86_ONLY_VDEVS = {
+    "8259",
+    "apic",
+    "ioapic",
+    "hpet",
+    "mc146818",
+    "pckeyboard",
+}
+
+ARM_ONLY_VDEVS = {
+    "gic",
+    "pl011",
+}
+
 KNOWN_VDEV_TYPES = {
     "8259",
     "apic",
@@ -560,6 +574,153 @@ def rule_duplicate_name_options(system: HypervisorSystem) -> list[Finding]:
     return findings
 
 
+SHADOWABLE_OPTIONS = {
+    "sched",
+    "loc",
+    "intr",
+    "hostdev",
+    "peer",
+    "cluster",
+    "runmask",
+    "partition",
+    "cmdline",
+}
+
+
+def rule_shadowed_options(system: HypervisorSystem) -> list[Finding]:
+    findings: list[Finding] = []
+    for vm in system.vms:
+        seen: dict[tuple[tuple[str, str], ...], dict[str, int]] = {}
+        for directive in vm.directives:
+            if directive.option not in SHADOWABLE_OPTIONS:
+                continue
+            context_key = tuple((context.kind, context.name) for context in directive.context)
+            per_context = seen.setdefault(context_key, {})
+            previous_line = per_context.get(directive.option)
+            if previous_line is not None:
+                findings.append(
+                    Finding(
+                        "QVM022",
+                        "warning",
+                        f"{vm.name}: option {directive.option!r} is repeated in the same context; "
+                        f"qvm uses the last value at line {directive.line}, shadowing line {previous_line}.",
+                        file=str(directive.file),
+                        line=directive.line,
+                        vm=vm.name,
+                        fix="Remove the shadowed option or put it in a different context.",
+                    )
+                )
+            per_context[directive.option] = directive.line
+    return findings
+
+
+def rule_forward_interrupt_reference(system: HypervisorSystem) -> list[Finding]:
+    findings: list[Finding] = []
+    for vm in system.vms:
+        declarations: dict[str, list[int]] = defaultdict(list)
+        for vdev in vm.vdevs:
+            declarations[vdev.type].append(vdev.line)
+            if vdev.name:
+                declarations[vdev.name].append(vdev.line)
+
+        for vdev in vm.vdevs:
+            controller = vdev.intr_controller
+            if not controller or controller in {"apic", "gic"}:
+                continue
+            lines = declarations.get(controller)
+            if not lines:
+                continue
+            if all(line > vdev.line for line in lines):
+                findings.append(
+                    Finding(
+                        "QVM023",
+                        "error",
+                        f"{vm.name}: vdev {vdev.display_name} references controller {controller!r} "
+                        "before it is declared. qvm reads the file in a single pass; declare the "
+                        "controller first.",
+                        file=str(vdev.source),
+                        line=vdev.line,
+                        vm=vm.name,
+                        fix=f"Move the {controller!r} vdev above {vdev.display_name!r}.",
+                    )
+                )
+    return findings
+
+
+def rule_unresolved_substitution(system: HypervisorSystem) -> list[Finding]:
+    findings: list[Finding] = []
+    markers = ("$env{", "$asinfo_start{", "$asinfo_length{")
+    for vm in system.vms:
+        for directive in vm.directives:
+            for arg in directive.args:
+                if any(marker in arg for marker in markers):
+                    findings.append(
+                        Finding(
+                            "QVM026",
+                            "warning",
+                            f"{vm.name}: unresolved substitution {arg!r} in option {directive.option!r}.",
+                            file=str(directive.file),
+                            line=directive.line,
+                            vm=vm.name,
+                            fix="Set the environment variable or add the value to host.json's asinfo map.",
+                        )
+                    )
+    return findings
+
+
+def rule_arch_vdev_mismatch(system: HypervisorSystem) -> list[Finding]:
+    arch = system.host.arch
+    if arch not in {"x86_64", "aarch64"}:
+        return []
+
+    findings: list[Finding] = []
+    for vm in system.vms:
+        for vdev in vm.vdevs:
+            if arch == "aarch64" and vdev.type in X86_ONLY_VDEVS:
+                findings.append(
+                    Finding(
+                        "QVM024",
+                        "error",
+                        f"{vm.name}: vdev {vdev.type!r} is x86-only, but the host architecture is aarch64.",
+                        file=str(vdev.source),
+                        line=vdev.line,
+                        vm=vm.name,
+                        fix="Use an ARM vdev (for example gic or pl011) or target an x86_64 host.",
+                    )
+                )
+            elif arch == "x86_64" and vdev.type in ARM_ONLY_VDEVS:
+                findings.append(
+                    Finding(
+                        "QVM025",
+                        "error",
+                        f"{vm.name}: vdev {vdev.type!r} is ARM-only, but the host architecture is x86_64.",
+                        file=str(vdev.source),
+                        line=vdev.line,
+                        vm=vm.name,
+                        fix="Use an x86 vdev (for example ioapic or hpet) or target an aarch64 host.",
+                    )
+                )
+    return findings
+
+
+def rule_malformed_values(system: HypervisorSystem) -> list[Finding]:
+    findings: list[Finding] = []
+    for vm in system.vms:
+        for message, file, line in vm.issues:
+            findings.append(
+                Finding(
+                    "QVM027",
+                    "error",
+                    f"{vm.name}: {message}.",
+                    file=str(file),
+                    line=line,
+                    vm=vm.name,
+                    fix="Use a valid QNX number: 0x hex, 0d decimal, or a K/M/G suffix.",
+                )
+            )
+    return findings
+
+
 def rule_parse_errors(system: HypervisorSystem) -> list[Finding]:
     findings: list[Finding] = []
     for parsed in system.parsed_files:
@@ -595,6 +756,11 @@ RULES = (
     rule_unknown_hostdev,
     rule_duplicate_vm_names,
     rule_duplicate_name_options,
+    rule_shadowed_options,
+    rule_forward_interrupt_reference,
+    rule_unresolved_substitution,
+    rule_arch_vdev_mismatch,
+    rule_malformed_values,
     rule_parse_errors,
 )
 

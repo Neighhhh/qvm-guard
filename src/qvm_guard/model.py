@@ -6,7 +6,7 @@ from pathlib import Path
 
 from .host import Host
 from .parser import Context, Directive, ParsedFile, parse_file
-from .util import parse_int, parse_int_list, parse_range
+from .util import parse_address, parse_int, parse_int_list, parse_range, resolve_arg
 
 
 @dataclass
@@ -112,6 +112,7 @@ class VM:
     system_first: bool = True
     implicit_system: bool = False
     default_cpu: bool = False
+    issues: list[tuple[str, Path, int]] = field(default_factory=list)
 
     @property
     def ram_bytes(self) -> int:
@@ -199,7 +200,7 @@ def _parse_loc(raw: str | None) -> tuple[tuple[int, int] | None, str | None]:
             if start is None:
                 return None, raw
             return (start, length), raw
-        address = parse_int(raw)
+        address = parse_address(raw)
         # A bare loc is a point address; the device-specific window is unknown.
         return (address, 0), raw
     except ValueError:
@@ -234,6 +235,9 @@ def _build_vcpu(vm: VM, index: str, cpu_directive: Directive | None, subdirectiv
                 vcpu.runmask = parse_int_list(raw)
             except ValueError:
                 vcpu.runmask = []
+                vm.issues.append(
+                    (f"invalid runmask value {raw!r}", directive.file, directive.line)
+                )
         elif directive.option == "sched":
             vcpu.priority, vcpu.policy, vcpu.sched_raw = _parse_sched(directive.args)
         elif directive.option == "partition":
@@ -270,6 +274,14 @@ def _build_vdev(vm: VM, index: str, vdev_directive: Directive | None, subdirecti
             peer = directive.args[0] if directive.args else None
 
     loc, normalized_loc_raw = _parse_loc(loc_raw)
+    if (
+        loc_raw
+        and loc is None
+        and not loc_raw.startswith("pci:")
+        and loc_raw not in {"apic", "gic"}
+    ):
+        vm.issues.append((f"invalid loc value {loc_raw!r}", source, line))
+
     return VDev(
         type=vdev_type,
         name=name,
@@ -286,6 +298,17 @@ def _build_vdev(vm: VM, index: str, vdev_directive: Directive | None, subdirecti
 
 
 def _build_vm(parsed: ParsedFile, name: str, directives: list[Directive], host: Host) -> VM:
+    directives = [
+        Directive(
+            option=directive.option,
+            args=[resolve_arg(arg, None, host.asinfo) for arg in directive.args],
+            file=directive.file,
+            line=directive.line,
+            context=directive.context,
+        )
+        for directive in directives
+    ]
+
     vm = VM(
         name=name,
         source=parsed.path,
@@ -308,6 +331,14 @@ def _build_vm(parsed: ParsedFile, name: str, directives: list[Directive], host: 
                 region = _parse_memory(directive.option, directive)
                 if region:
                     vm.memory.append(region)
+                else:
+                    vm.issues.append(
+                        (
+                            f"invalid {directive.option} value {' '.join(directive.args)!r}",
+                            directive.file,
+                            directive.line,
+                        )
+                    )
             elif directive.option == "load":
                 if directive.args:
                     vm.loads.append((directive.args[0], directive.file, directive.line))

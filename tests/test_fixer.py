@@ -36,6 +36,11 @@ class FixerTests(unittest.TestCase):
             self.assertNotIn("QVM008", rules)
             self.assertNotIn("QVM009", rules)
 
+            safety = next(vm for vm in fixed_system.vms if vm.name == "safety-vm")
+            self.assertEqual(safety.vcpus[0].pcpus(host), {0})
+            infotainment = next(vm for vm in fixed_system.vms if vm.name == "infotainment-vm")
+            self.assertTrue(infotainment.vcpus[0].pcpus(host).issubset({2, 3}))
+
 
 if __name__ == "__main__":
     unittest.main()

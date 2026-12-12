@@ -1,13 +1,14 @@
 # Infotainment VM: Linux/Android guest
 # BUG: both vCPUs are pinned to pCPU 0, which safety-vm also uses.
+# BUG: the best-effort vCPUs were given higher priorities than the safety VM.
 # BUG: 14 GB plus the other guests exceeds the 16 GB host budget.
 system infotainment-vm
 
 ram 0x80000000,14G
 load /vm/images/android.img
 
-cpu cluster _cpu-0 sched 5
-cpu cluster _cpu-0 sched 6
+cpu cluster _cpu-0 sched 12
+cpu cluster _cpu-0 sched 11
 
 vdev ioapic
     loc 0xf8000000

@@ -11,6 +11,7 @@ from .host import load_host, write_host_manifest
 from .model import build_system
 from .report import render_json, render_text, write_report
 from .rules import exit_code, lint, summarize
+from .sarif import render_sarif
 from .simulation import load_workloads, render_text as render_simulation_text, simulate
 
 
@@ -50,6 +51,8 @@ def _cmd_lint(args) -> int:
     findings = lint(system)
     if args.format == "json":
         print(render_json(system, findings))
+    elif args.format == "sarif":
+        print(render_sarif(system, findings))
     else:
         print(render_text(system, findings))
     return exit_code(findings)
@@ -189,7 +192,7 @@ def build_parser() -> argparse.ArgumentParser:
     lint_parser.add_argument("paths", nargs="+", help=".qvmconf files or directories")
     lint_parser.add_argument("--host", help="host resource manifest (JSON)")
     lint_parser.add_argument("--root", help="root directory for guest image checks")
-    lint_parser.add_argument("--format", choices=("text", "json"), default="text")
+    lint_parser.add_argument("--format", choices=("text", "json", "sarif"), default="text")
     lint_parser.set_defaults(func=_cmd_lint)
 
     report_parser = subparsers.add_parser("report", help="write a static HTML topology report")

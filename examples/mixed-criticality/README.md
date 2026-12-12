@@ -7,7 +7,7 @@ This is a synthetic but realistic automotive QNX Hypervisor system used by QVM G
 | File | VM | Guest | vCPUs | RAM | Host device |
 |---|---|---|---|---|---|
 | `safety.qvmconf` | `safety-vm` | QNX OS for Safety | 2, pCPU 0/1, priority 10 | 2 GB | — |
-| `infotainment.qvmconf` | `infotainment-vm` | Linux/Android | 2, both pCPU 0, priority 5/6 | 14 GB | `/dev/qvmdisk0` |
+| `infotainment.qvmconf` | `infotainment-vm` | Linux/Android | 2, both pCPU 0, priorities 12/11 | 14 GB | `/dev/qvmdisk0` |
 | `cluster.qvmconf` | `cluster-vm` | QNX instrument cluster | 2, pCPU 6/7, priority 8 | ~1 GB | `/dev/qvmdisk0` |
 
 `host.json` describes a synthetic 8-pCPU, 16 GiB host with clusters `_cpu-0` … `_cpu-7`, a shared cluster `_cpu-2-3`, and three host devices.
@@ -29,7 +29,7 @@ This is a synthetic but realistic automotive QNX Hypervisor system used by QVM G
 | infotainment-vm | 0, 1 | 1 ms | 400 µs | 1 ms |
 | cluster-vm | 0, 1 | 1 ms | 200 µs | 1 ms |
 
-On the broken placement, pCPU 0 must supply 300 + 400 + 400 = 1100 µs per 1 ms period. `infotainment-vm/vCPU0` (priority 5) misses all 10 deadlines in the 10 ms horizon.
+On the broken placement, pCPU 0 must supply 300 + 400 + 400 = 1100 µs per 1 ms period. The best-effort infotainment vCPUs run at priorities 12/11, above `safety-vm/vCPU0` at priority 10; the safety vCPU gets only 200 µs and misses all 10 deadlines in the 10 ms horizon.
 
 ## Run it
 
@@ -39,7 +39,7 @@ qvm-guard demo
 PYTHONPATH=src python3 -m qvm_guard demo
 ```
 
-Expected: `2 critical, 1 error, 3 warning, 0 info` plus `10/10 job(s) missed` for `infotainment-vm/vCPU0`.
+Expected: `2 critical, 1 error, 3 warning, 0 info` plus `10/10 job(s) missed` for `safety-vm/vCPU0`.
 
 To run only the scheduling what-if:
 
@@ -61,4 +61,6 @@ Each VM's `ram`/`rom` addresses are guest-physical. Two VMs can use the same gue
 
 ## Adapting it
 
-Replace `host.json` with your board's pCPU/cluster map, memory size, and device list. In a real system the cluster names and device paths come from the BSP/startup configuration and the hardware design.
+Replace `host.json` with your board's pCPU/cluster map, memory size, device list, architecture, and criticality map. In a real system the cluster names and device paths come from the BSP/startup configuration and the hardware design.
+
+The `criticality` map is what lets the fixer keep `safety-vm` on pCPU 0 and move the best-effort infotainment vCPUs instead.

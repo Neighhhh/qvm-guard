@@ -39,6 +39,29 @@ class CliTests(unittest.TestCase):
         self.assertEqual(payload["summary"]["critical"], 2)
         self.assertTrue(payload["findings"])
 
+    def test_lint_sarif(self) -> None:
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            code = main(
+                [
+                    "lint",
+                    str(EXAMPLES),
+                    "--host",
+                    str(EXAMPLES / "host.json"),
+                    "--root",
+                    str(EXAMPLES),
+                    "--format",
+                    "sarif",
+                ]
+            )
+
+        self.assertEqual(code, 2)
+        payload = json.loads(output.getvalue())
+        self.assertEqual(payload["version"], "2.1.0")
+        results = payload["runs"][0]["results"]
+        self.assertTrue(any(result["ruleId"] == "QVM004" for result in results))
+        self.assertTrue(all("physicalLocation" in result["locations"][0] for result in results))
+
     def test_simulate_broken_exit_code(self) -> None:
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
@@ -104,7 +127,7 @@ class CliTests(unittest.TestCase):
             html = report.read_text(encoding="utf-8")
             self.assertIn("Scheduling what-if", html)
             self.assertIn("deadline miss", html)
-            self.assertIn("infotainment-vm/vCPU0", html)
+            self.assertIn("safety-vm/vCPU0", html)
 
     def test_report_writes_html(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

@@ -71,6 +71,9 @@ Host manifest (`host.json`):
 - `clusters`: map of cluster name to pCPU list.
 - `memory_bytes`: host RAM budget.
 - `devices`: host devices available for passthrough (`/dev/qvmdisk0`, `/dev/vdevpeers/vp0`, etc.).
+- `arch`: `x86_64` or `aarch64`, used for architecture-vdev checks.
+- `asinfo`: optional `$asinfo_start{name}` / `$asinfo_length{name}` values.
+- `criticality`: optional VM-name to `safety` / `best-effort` map; the fixer keeps safety vCPUs when resolving a shared-pCPU conflict.
 
 VM model:
 
@@ -136,6 +139,12 @@ states this explicitly.
 | QVM019 | error | duplicate `system` name across config files |
 | QVM020 | error | duplicate `name` option inside one context |
 | QVM021 | error | parser error (unexpected token) |
+| QVM022 | warning | repeated scalar option is shadowed in the same context |
+| QVM023 | error | forward interrupt reference in a single-pass file |
+| QVM024 | error | x86-only vdev used on an ARM host |
+| QVM025 | error | ARM-only vdev used on an x86 host |
+| QVM026 | warning | unresolved textual substitution |
+| QVM027 | error | malformed numeric value |
 
 Severities are stable and documented. Rules are pure functions over the model, so they are easy to test and extend.
 
@@ -144,6 +153,7 @@ Severities are stable and documented. Rules are pure functions over the model, s
 ```
 qvm-guard lint <config-dir-or-files> --host host.json [--root image-root]
 qvm-guard lint ... --format json
+qvm-guard lint ... --format sarif
 qvm-guard report ... --workloads workloads.json --html report.html
 qvm-guard simulate ... --workloads workloads.json [--format json]
 qvm-guard fix ... --out fixed/
@@ -169,6 +179,7 @@ A self-contained static HTML file:
 Deterministic fixes only:
 
 - Reassign a conflicting vCPU cluster to a free pCPU cluster.
+- Prefer keeping a `safety` VM on its pCPU (from the host `criticality` map) and move the best-effort vCPUs.
 - Move a duplicate `hostdev` to a free device from the host manifest.
 - Reorder `ram` before `load`.
 - Add a missing `system` name from the filename.
@@ -180,12 +191,12 @@ Everything else gets a suggestion, not an automatic edit. `fix` always writes a 
 `examples/mixed-criticality/` models a typical automotive system:
 
 - `safety.qvmconf`: QNX OS for Safety, 2 vCPUs pinned to pCPU 0 and 1, priority 10, 2 GB.
-- `infotainment.qvmconf`: Linux/Android guest, both vCPUs mistakenly pinned to pCPU 0 (priorities 5 and 6), 14 GB, missing guest image.
+- `infotainment.qvmconf`: Linux/Android guest, both vCPUs mistakenly pinned to pCPU 0 with priorities 12 and 11, above the safety VM's priority 10, 14 GB, missing guest image.
 - `cluster.qvmconf`: QNX instrument cluster, 2 vCPUs on pCPU 6 and 7, 1 GB, shares `/dev/qvmdisk0` with infotainment.
 
 Expected findings:
 
-- QVM004 critical: infotainment vCPUs share pCPU 0 with each other and with the safety vCPU.
+- QVM004 critical: infotainment vCPUs share pCPU 0 with the safety vCPU, and their higher priorities let them preempt it.
 - QVM008 error: 2 + 14 + 1 = 17 GB > 16 GB host memory.
 - QVM009 critical: `/dev/qvmdisk0` claimed by both infotainment and cluster.
 - QVM013 warning: guest images are placeholders.
@@ -198,7 +209,7 @@ Expected findings:
 | infotainment-vm | 0, 1 | 1 ms | 400 µs | 1 ms |
 | cluster-vm | 0, 1 | 1 ms | 200 µs | 1 ms |
 
-On the broken placement, pCPU 0 must supply 300 + 400 + 400 = 1100 µs per 1 ms period. `infotainment-vm/vCPU0` (priority 5) misses all 10 deadlines in the 10 ms horizon. The fixed placement puts each vCPU on its own pCPU and reports zero misses.
+On the broken placement, pCPU 0 must supply 300 + 400 + 400 = 1100 µs per 1 ms period. The best-effort infotainment vCPUs (priorities 12 and 11) run before `safety-vm/vCPU0` (priority 10); the safety vCPU gets only 200 µs and misses all 10 deadlines in the 10 ms horizon. The fixed placement puts each vCPU on its own pCPU and reports zero misses.
 
 `examples/mixed-criticality-fixed/` reassigns the infotainment vCPUs to pCPU 2/3, reduces RAM to 12 GB, keeps the cluster on `/dev/qvmdisk0`, and moves infotainment to `/dev/qvmdisk1`.
 

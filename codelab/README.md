@@ -26,7 +26,7 @@ qvm-guard demo
 You should see:
 
 ```
-CRITICAL  QVM004  pCPU 0 is shared by safety-vm/vCPU0 (prio 10), ...
+CRITICAL  QVM004  pCPU 0 is shared by infotainment-vm/vCPU0 (prio 12), infotainment-vm/vCPU1 (prio 11), safety-vm/vCPU0 (prio 10), ...
 CRITICAL  QVM009  Host device /dev/qvmdisk0 is claimed by multiple VMs: ...
 ERROR     QVM008  Guest RAM totals 17.0 GiB, but the host has only 16.0 GiB ...
 WARNING   QVM013  ... guest image ... does not exist ...
@@ -34,7 +34,7 @@ WARNING   QVM013  ... guest image ... does not exist ...
 Scheduling what-if (10.0 ms, fixed-priority vCPU model)
   pCPU 0: 100.0% utilized; 10 missed job(s)
   ...
-  infotainment-vm/vCPU0  prio 5  400/1000us  10/10 job(s) missed
+  safety-vm/vCPU0  prio 10  300/1000us  10/10 job(s) missed
 ```
 
 The demo writes `demo-out/report.html`. Open it in a browser.
@@ -44,10 +44,10 @@ The demo writes `demo-out/report.html`. Open it in a browser.
 Look at pCPU 0. It has three vCPUs:
 
 - `safety-vm/vCPU0`, priority 10
-- `infotainment-vm/vCPU1`, priority 6
-- `infotainment-vm/vCPU0`, priority 5
+- `infotainment-vm/vCPU1`, priority 11
+- `infotainment-vm/vCPU0`, priority 12
 
-QNX's Hypervisor guide explains why this is dangerous: two vCPUs on one pCPU can cause timeouts, delays, and spin loops; different priorities can starve the lower-priority vCPU. `qvm` will accept the syntax. The system may boot. The failure appears later as an unpredictable real-time bug.
+The best-effort infotainment VM was accidentally given higher vCPU priorities than the safety VM, and all three share pCPU 0. QNX's Hypervisor guide explains why this is dangerous: two vCPUs on one pCPU can cause timeouts, delays, and spin loops; different priorities can starve the lower-priority vCPU. `qvm` will accept the syntax. The system may boot. The failure appears later as an unpredictable real-time bug.
 
 ### 4. Run the scheduling what-if
 
@@ -61,10 +61,10 @@ The workload file gives every vCPU a period, execution time, and deadline. On pC
 
 ```
 pCPU 0: 100.0% utilized; 10 missed job(s)
-  infotainment-vm/vCPU0  prio 5  400/1000us  10/10 job(s) missed
+  safety-vm/vCPU0  prio 10  300/1000us  10/10 job(s) missed
 ```
 
-Open `demo-out/report.html` and scroll to **Scheduling what-if**. The Gantt row for pCPU 0 shows the safety vCPU and the higher-priority infotainment vCPU running; the lowest-priority vCPU never completes.
+Open `demo-out/report.html` and scroll to **Scheduling what-if**. The Gantt row for pCPU 0 shows the higher-priority infotainment vCPUs running; the safety vCPU at priority 10 gets only the leftover time and never completes.
 
 The model is intentionally honest: it covers vCPU scheduling only. It does not model interrupts, host threads, cache effects, or the guest scheduler.
 

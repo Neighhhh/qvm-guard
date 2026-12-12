@@ -1,0 +1,15 @@
+# Cluster VM: individually valid.
+system cluster-vm
+
+ram 0x80000000,1G
+load /vm/images/cluster.ifs
+
+cpu cluster _cpu-1 sched 8
+
+vdev ioapic
+    loc 0xf8000000
+    intr apic
+    name cluster-ioapic
+vdev virtio-blk
+    hostdev /dev/qvmdisk0
+    name cluster-disk

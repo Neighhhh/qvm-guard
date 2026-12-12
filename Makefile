@@ -8,6 +8,9 @@ test:
 demo:
 	PYTHONPATH=src $(PYTHON) -m qvm_guard demo --out demo-out
 
+fuzz:
+	PYTHONPATH=src $(PYTHON) scripts/fuzz.py --iterations 200000 --model-iterations 5000
+
 lint:
 	PYTHONPATH=src $(PYTHON) -m qvm_guard lint examples/mixed-criticality \
 		--host examples/mixed-criticality/host.json \

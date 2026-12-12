@@ -1,0 +1,15 @@
+# Infotainment VM: individually valid.
+system infotainment-vm
+
+ram 0x80000000,2G
+load /vm/images/infotainment.ifs
+
+cpu cluster _cpu-0 sched 12
+
+vdev ioapic
+    loc 0xf8000000
+    intr apic
+    name infotainment-ioapic
+vdev virtio-blk
+    hostdev /dev/qvmdisk0
+    name infotainment-disk

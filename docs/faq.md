@@ -25,11 +25,32 @@ No. It runs on the host from the parsed configuration and the `workloads.json` f
 ## How is it different from the other QNX tools?
 
 - `qvm` validates at boot, on the target.
+- `qvm dryrun` validates **one VM configuration** and exits before launching the guest.
 - QNX System Profiler and `tracelogger` analyze runtime traces.
 - QNX Software Center manifests handle installation/file inventory.
-- QVM Guard models the hypervisor configuration before boot and catches cross-VM resource conflicts.
+- QVM Guard models the whole hypervisor system before boot and catches cross-VM resource conflicts.
 
 It is complementary: use it before `qvm` and alongside trace analysis after boot.
+
+## Why not just `qvm dryrun`?
+
+`qvm dryrun` is per-VM. Three `.qvmconf` files can each be individually valid while together they pin two vCPUs to the same pCPU with different priorities or claim the same host device. `examples/dryrun-contrast/` is a minimal proof: each file lints clean on its own; the combined system reports QVM004 and QVM009. QVM Guard validates the system, not one file at a time.
+
+## How is the parser QNX-faithful?
+
+- Bare memory addresses default to hexadecimal; bare lengths default to decimal (`0x`/`0d` override).
+- `ram`/`rom` must appear before `load`.
+- A vdev must be declared before another vdev references it in `intr` (single-pass reading).
+- Repeated scalar options in one context are last-write-wins; QVM022 warns.
+- `$env{}`, `$asinfo_start{}`, and `$asinfo_length{}` are resolved or reported as QVM026.
+- Architecture checks reject x86-only vdevs on ARM and ARM-only vdevs on x86.
+
+## How is it tested?
+
+- 44 unit tests, including a 1-to-1 failing/passing fixture matrix for all 27 rules.
+- QNX's own documented `.qvmconf` example is a compatibility fixture.
+- `scripts/fuzz.py` ran 1,000,000 parser inputs and 10,000 model inputs with 0 crashes.
+- `qvm-guard lint --format sarif` emits SARIF 2.1.0 for code scanning.
 
 ## Does it cover every QNX option and vdev?
 

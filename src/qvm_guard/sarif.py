@@ -1,0 +1,115 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from . import __version__
+from .model import HypervisorSystem
+from .rules import Finding
+
+RULE_TITLES = {
+    "QVM001": "system entry must be present and first",
+    "QVM002": "memory must be allocated before load",
+    "QVM003": "vCPU count exceeds host pCPU count",
+    "QVM004": "multiple vCPUs share a physical CPU",
+    "QVM005": "undefined cluster or out-of-range runmask",
+    "QVM006": "invalid scheduling priority",
+    "QVM007": "guest memory regions overlap",
+    "QVM008": "guest RAM exceeds host memory",
+    "QVM009": "host device claimed by multiple VMs",
+    "QVM010": "host device used more than once in one VM",
+    "QVM011": "vdev MMIO regions overlap",
+    "QVM012": "interrupt references an undefined controller",
+    "QVM013": "guest image path does not exist",
+    "QVM014": "duplicate vdev name",
+    "QVM015": "unknown vdev type",
+    "QVM016": "no cpu entries; qvm creates a default vCPU",
+    "QVM017": "floating vCPUs exceed host pCPUs",
+    "QVM018": "hostdev missing from host manifest",
+    "QVM019": "duplicate VM name across files",
+    "QVM020": "duplicate name option in one vdev",
+    "QVM021": "parser error",
+    "QVM022": "repeated option is shadowed in the same context",
+    "QVM023": "forward interrupt reference in a single-pass file",
+    "QVM024": "x86-only vdev used on an ARM host",
+    "QVM025": "ARM-only vdev used on an x86 host",
+    "QVM026": "unresolved textual substitution",
+    "QVM027": "malformed numeric value",
+}
+
+SARIF_LEVEL = {
+    "critical": "error",
+    "error": "error",
+    "warning": "warning",
+    "info": "note",
+}
+
+
+def _artifact_uri(file: str | None) -> str:
+    if not file:
+        return ""
+    path = Path(file)
+    try:
+        return path.resolve().relative_to(Path.cwd().resolve()).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
+def render_sarif(system: HypervisorSystem, findings: list[Finding]) -> str:
+    rules = [
+        {
+            "id": rule_id,
+            "shortDescription": {"text": title},
+            "helpUri": "https://github.com/qvm-guard/qvm-guard/blob/main/docs/evidence.md",
+        }
+        for rule_id, title in RULE_TITLES.items()
+    ]
+    rule_index = {rule["id"]: index for index, rule in enumerate(rules)}
+
+    results = []
+    for finding in findings:
+        location = {
+            "physicalLocation": {
+                "artifactLocation": {"uri": _artifact_uri(finding.file)},
+                "region": {"startLine": finding.line or 1, "startColumn": 1},
+            }
+        }
+        results.append(
+            {
+                "ruleId": finding.rule_id,
+                "ruleIndex": rule_index.get(finding.rule_id, 0),
+                "level": SARIF_LEVEL.get(finding.severity, "note"),
+                "message": {"text": finding.message},
+                "locations": [location],
+                "properties": {
+                    "severity": finding.severity,
+                    "vm": finding.vm,
+                },
+            }
+        )
+
+    payload = {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": "qvm-guard",
+                        "version": __version__,
+                        "semanticVersion": __version__,
+                        "informationUri": "https://github.com/qvm-guard/qvm-guard",
+                        "rules": rules,
+                    }
+                },
+                "results": results,
+                "properties": {
+                    "host": system.host.name,
+                    "arch": system.host.arch,
+                    "pcpus": system.host.pcpus,
+                    "vms": len(system.vms),
+                },
+            }
+        ],
+    }
+    return json.dumps(payload, indent=2, ensure_ascii=False)

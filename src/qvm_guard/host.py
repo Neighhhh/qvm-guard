@@ -12,8 +12,11 @@ class Host:
     name: str
     pcpus: int
     memory_bytes: int
+    arch: str | None = None
     clusters: dict[str, list[int]] = field(default_factory=dict)
     devices: dict[str, dict] = field(default_factory=dict)
+    asinfo: dict[str, dict] = field(default_factory=dict)
+    criticality: dict[str, str] = field(default_factory=dict)
     synthetic: bool = False
 
     def cluster_pcpus(self, name: str) -> list[int] | None:
@@ -21,6 +24,17 @@ class Host:
 
     def device(self, path: str) -> dict | None:
         return self.devices.get(path)
+
+
+def _normalize_arch(value: str | None) -> str | None:
+    if not value:
+        return None
+    arch = value.strip().lower()
+    if arch in {"x86_64", "x86-64", "amd64"}:
+        return "x86_64"
+    if arch in {"aarch64", "arm64"}:
+        return "aarch64"
+    return arch
 
 
 def _synthetic_host() -> Host:
@@ -40,8 +54,11 @@ def _synthetic_host() -> Host:
         name="synthetic-host",
         pcpus=pcpus,
         memory_bytes=memory_bytes,
+        arch=_normalize_arch(platform.machine()),
         clusters=clusters,
         devices={},
+        asinfo={},
+        criticality={},
         synthetic=True,
     )
 
@@ -54,10 +71,13 @@ def write_host_manifest(path: Path) -> Host:
 
     payload = {
         "host": host.name,
+        "arch": host.arch,
         "pcpus": host.pcpus,
         "memory_bytes": host.memory_bytes,
         "clusters": host.clusters,
         "devices": host.devices,
+        "asinfo": host.asinfo,
+        "criticality": host.criticality,
     }
     path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     return host
@@ -88,11 +108,24 @@ def load_host(path: Path | None) -> Host:
         raise ValueError(f"{path}: host.devices must be an object")
     devices = {str(key): dict(value) for key, value in devices_raw.items()}
 
+    asinfo_raw = data.get("asinfo", {})
+    if not isinstance(asinfo_raw, dict):
+        raise ValueError(f"{path}: host.asinfo must be an object")
+    asinfo = {str(key): dict(value) for key, value in asinfo_raw.items()}
+
+    criticality_raw = data.get("criticality", {})
+    if not isinstance(criticality_raw, dict):
+        raise ValueError(f"{path}: host.criticality must be an object")
+    criticality = {str(key): str(value) for key, value in criticality_raw.items()}
+
     return Host(
         name=str(data.get("host", path.stem)),
         pcpus=pcpus,
         memory_bytes=memory_bytes,
+        arch=_normalize_arch(data.get("arch")),
         clusters=clusters,
         devices=devices,
+        asinfo=asinfo,
+        criticality=criticality,
         synthetic=False,
     )

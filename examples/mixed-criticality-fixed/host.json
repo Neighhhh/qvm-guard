@@ -1,5 +1,11 @@
 {
   "host": "example-x86_64",
+  "arch": "x86_64",
+  "criticality": {
+    "safety-vm": "safety",
+    "infotainment-vm": "best-effort",
+    "cluster-vm": "safety"
+  },
   "pcpus": 8,
   "memory_bytes": 17179869184,
   "clusters": {
