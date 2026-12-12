@@ -31,6 +31,10 @@ Two viable paths remain:
 - **Tier 1 — run QVM Guard inside QNX 8.0:** the QNX Developer Desktop QSTI for QEMU includes Python and runs under TCG. This proves the tool runs on QNX, but not that `qvm` accepts the configs.
 - **Tier 2 — run `qvm dryrun`:** requires a KVM/nested-virtualization Linux host or a real QNX board/Raspberry Pi 4B with QNX Hypervisor. This is the stronger evidence.
 
+## Colab path
+
+If you only have Colab, see [`colab.md`](colab.md) for the **Tier 1** path: install QNX SDP, build a QEMU QNX 8.0 image, boot it headless, and capture real QNX 8.0 boot/toolchain evidence. It cannot run `qvm` because Colab lacks hardware virtualization.
+
 ## Build the images
 
 Following the QNX Hypervisor 8.0 guide:
