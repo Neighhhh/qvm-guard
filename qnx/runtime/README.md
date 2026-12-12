@@ -1,0 +1,116 @@
+# Running QVM Guard evidence on actual QNX 8.0
+
+There are two different things we can run:
+
+| Goal | What it proves | What it needs |
+|---|---|---|
+| Run the Python tool on QNX | QVM Guard is portable to QNX | QNX image with Python 3.10+ |
+| Run `qvm-check` / `qvm dryrun` | The real QNX hypervisor accepts the configs | QNX Hypervisor host with hardware virtualization |
+
+The second is the valuable one. `qvm dryrun` initializes a VM and exits before launching the guest; it is the on-target counterpart to our static parser.
+
+## Requirements
+
+1. **QNX Everywhere license** (free non-commercial) and a myQNX account.
+   - Get it at <https://qnx.software/en/developers/get-started/qnx-everywhere>.
+   - QNX Everywhere now includes QNX Hypervisor 8.0.
+2. **QNX SDP 8.0 + QNX Hypervisor** installed through QNX Software Center.
+3. **A supported development host.** QNX SDP officially supports Ubuntu 20.04/22.04/24.04 and RHEL 9. Colab is Ubuntu 22.04; Arch is not officially supported.
+4. **Hardware virtualization for `qvm`.** The hypervisor needs VMX/SVM. If QNX runs inside QEMU, the host must expose KVM and nested virtualization.
+
+Check the local host:
+
+```bash
+./qnx/runtime/check-host.sh
+```
+
+This sandbox reports Arch Linux, **no `vmx`/`svm` flag, and no `/dev/kvm`**. QNX can still boot in QEMU under TCG, but `qvm` will not work here. Do not claim a runtime `qvm` transcript in that case.
+
+Two viable paths remain:
+
+- **Tier 1 — run QVM Guard inside QNX 8.0:** the QNX Developer Desktop QSTI for QEMU includes Python and runs under TCG. This proves the tool runs on QNX, but not that `qvm` accepts the configs.
+- **Tier 2 — run `qvm dryrun`:** requires a KVM/nested-virtualization Linux host or a real QNX board/Raspberry Pi 4B with QNX Hypervisor. This is the stronger evidence.
+
+## Build the images
+
+Following the QNX Hypervisor 8.0 guide:
+
+```bash
+source ~/qnx800/qnxsdp-env.sh
+
+# 1. Build a guest image
+mkdir -p ~/qnx-hv/guest
+cd ~/qnx-hv/guest
+mkqnximage --type=qvm --name=qnx-guest
+
+# 2. Build the hypervisor host in a separate directory
+mkdir -p ~/qnx-hv/host
+cd ~/qnx-hv/host
+mkqnximage --qvm=yes --guest=~/qnx-hv/guest
+```
+
+The official reference is [Using mkqnximage to build a QNX hypervisor system](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/build/build_methods.html). The `mkqnximage` output directory contains the QEMU launch script/disk image. If the generated script does not use KVM, add:
+
+```bash
+-enable-kvm -cpu host
+```
+
+to the QEMU command. Use `--nographic` or a serial console if you need headless output.
+
+## Validate on the QNX host
+
+Inside the booted QNX hypervisor host:
+
+```sh
+qvm-check
+grep virtualization /proc/config
+```
+
+`qvm-check` should return `0`; `/proc/config` should say `virtualization:enabled`.
+
+Then copy the configs into the guest/host and run the existing helper:
+
+```sh
+./qnx/validate-with-qvm.sh examples/dryrun-contrast/safety.qvmconf
+./qnx/validate-with-qvm.sh examples/dryrun-contrast/infotainment.qvmconf
+./qnx/validate-with-qvm.sh examples/dryrun-contrast/cluster.qvmconf
+```
+
+Each helper call copies the config, appends `dryrun`, runs `qvm @ <file>`, and prints the result. Save the combined output:
+
+```sh
+./qnx/validate-with-qvm.sh examples/dryrun-contrast/*.qvmconf \
+  | tee qnx/transcript.txt
+```
+
+For the contrast story, capture both:
+
+1. each file individually passes `qvm dryrun`;
+2. `qvm-guard lint examples/dryrun-contrast` still reports QVM004/QVM009/QVM003.
+
+That is the per-VM vs system-level proof.
+
+## Persistence and sharing
+
+- Keep the transcript in `qnx/transcript.txt` and reference it from `docs/verification.md`.
+- Include the `qvm-check` output, QNX version, and the exact `mkqnximage` commands used.
+- Do not commit QNX SDP binaries, license keys, credentials, or proprietary images. The transcript and commands are enough.
+
+## Running QVM Guard itself on QNX
+
+The tool uses only the Python standard library, so it can run on a QNX image with Python 3.10+. The QNX Developer Desktop includes Python; a minimal `mkqnximage` target may not. This is optional: the tool is designed host-side, and the important runtime evidence is `qvm dryrun`.
+
+## Colab
+
+Colab is useful for the **build** half: it is Ubuntu 22.04 and can install QNX SDP and run `mkqnximage`. It probably does **not** expose `/dev/kvm`, so running QNX Hypervisor inside Colab's QEMU is unlikely to work. Build the image in Colab, download it, and boot it on a KVM-capable local machine if one is available.
+
+## If no virtualization is available
+
+Do not fake it. The submission already has:
+
+- QNX's documented `.qvmconf` compatibility fixture;
+- the `qvm dryrun` per-VM vs QVM Guard system-level contrast;
+- a 27-rule test matrix;
+- 1,000,000-input parser fuzzing.
+
+The runtime transcript is a bonus, not the foundation.

@@ -2,6 +2,8 @@
 
 QVM Guard is a host-side analyzer. The static lint does not require QNX. This directory is for the optional runtime evidence: validating a config with the real `qvm` process on a QNX Hypervisor 8.0 host.
 
+For the full build-and-boot path on actual QNX 8.0, see [`runtime/README.md`](runtime/README.md). Check the host with [`runtime/check-host.sh`](runtime/check-host.sh) before promising a `qvm` transcript.
+
 ## What you need
 
 1. A QNX SDP 8.0 installation with QNX Hypervisor.

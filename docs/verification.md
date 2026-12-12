@@ -89,7 +89,7 @@ combined:2
 
 The combined run reports QVM004 (pCPU 0 shared with different priorities), QVM009 (`/dev/qvmdisk0` claimed twice), and QVM003 (three vCPUs on two pCPUs). No single file has a per-VM error. This is the system-level gap `qvm dryrun` cannot see.
 
-We did not have a QNX Hypervisor host in this environment, so no `qvm` transcript is claimed. `qnx/validate-with-qvm.sh` is provided for a real host.
+We did not have a QNX Hypervisor host in this environment, so no `qvm` transcript is claimed. `qnx/runtime/check-host.sh` reports Arch Linux with no `vmx`/`svm` flag and no `/dev/kvm`; `qvm` cannot run here. `qnx/validate-with-qvm.sh` is provided for a real host, and `qnx/runtime/` documents the QNX SDP + `mkqnximage --qvm=yes` path for running it on a KVM/nested host or QNX board.
 
 ## QNX documentation compatibility
 
