@@ -18,6 +18,7 @@ QVM Guard is a host-side tool that reads and validates QNX Hypervisor 8.0 `.qvmc
 | `pass loc mem:region,length,attrs[=host]` | host-range overlap model | [Pass-through devices](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/vm/pass.html) |
 | `pass loc pci:…` | host PCI function ownership | [Pass-through devices](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/vm/pass.html) |
 | `pass intr guest_intr[,u][=host_vector]` | host-vector conflict model | [Pass-through devices](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/vm/pass.html) |
+| `pass devid:guest_base,length[=host_base]` | Device ID range conflict model | [Pass-through devices](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/vm/pass.html) |
 | `qvm-check` host support | helper script | [`qvm-check`](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/utils/qvm-check.html) |
 
 ## Rules and why they matter
@@ -143,7 +144,7 @@ This is the system-level gap QVM Guard fills. The optional `qnx/validate-with-qv
 
 ## Verification
 
-- 58 unit tests, including a 1-to-1 failing/passing fixture matrix for all 28 rules and affinity/migration scenarios.
+- 61 unit tests, including a 1-to-1 failing/passing fixture matrix for all 28 rules and affinity/migration scenarios.
 - QNX's documented VM configuration example is parsed with zero critical/error/warning findings.
 - Fuzzing: 1,000,000 parser inputs and 10,000 model inputs, 0 crashes (fixed seed).
 - SARIF 2.1.0 output for GitHub Code Scanning.

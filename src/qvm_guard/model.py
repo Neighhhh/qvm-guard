@@ -114,6 +114,8 @@ class Passthrough:
     source: Path
     line: int
     directives: list[Directive] = field(default_factory=list)
+    locations: list[PassLoc] = field(default_factory=list)
+    intrs: list[tuple[str | None, int | None]] = field(default_factory=list)
 
 
 @dataclass
@@ -242,7 +244,33 @@ def _parse_pass_loc(raw: str) -> PassLoc:
         return PassLoc("pci", raw, guest_bdf=guest_bdf, host_bdf=host_bdf)
 
     if guest.startswith("devid:"):
-        return PassLoc("devid", raw)
+        body = guest[6:]
+        parts = [part.strip() for part in body.split(",")]
+        devid_start = None
+        devid_length = None
+        if parts:
+            try:
+                devid_start = parse_address(parts[0])
+            except ValueError:
+                pass
+        if len(parts) >= 2:
+            try:
+                devid_length = parse_length(parts[1])
+            except ValueError:
+                pass
+        devid_host = None
+        if host:
+            try:
+                devid_host = parse_address(host)
+            except ValueError:
+                pass
+        return PassLoc(
+            "devid",
+            raw,
+            guest_start=devid_start,
+            length=devid_length,
+            host_start=devid_host,
+        )
 
     if guest.startswith("mem:"):
         kind = "mem"
@@ -481,8 +509,10 @@ def _build_vm(parsed: ParsedFile, name: str, directives: list[Directive], host: 
         blob_type = None
         spec = None
         loc = None
+        locations: list[PassLoc] = []
         intr = None
         host_vector = None
+        intrs: list[tuple[str | None, int | None]] = []
         devid = None
         sched = None
         name = None
@@ -497,8 +527,10 @@ def _build_vm(parsed: ParsedFile, name: str, directives: list[Directive], host: 
             option = args.pop(0)
             if option == "loc" and args:
                 loc = _parse_pass_loc(args.pop(0))
+                locations.append(loc)
             elif option == "intr" and args:
                 intr, host_vector = _parse_pass_intr(args.pop(0))
+                intrs.append((intr, host_vector))
             elif option == "devid" and args:
                 devid = args.pop(0)
             elif option == "sched" and args:
@@ -514,8 +546,10 @@ def _build_vm(parsed: ParsedFile, name: str, directives: list[Directive], host: 
         for sub in subdirectives:
             if sub.option == "loc" and sub.args:
                 loc = _parse_pass_loc(" ".join(sub.args))
+                locations.append(loc)
             elif sub.option == "intr" and sub.args:
                 intr, host_vector = _parse_pass_intr(" ".join(sub.args))
+                intrs.append((intr, host_vector))
             elif sub.option == "devid" and sub.args:
                 devid = " ".join(sub.args)
             elif sub.option == "sched" and sub.args:
@@ -528,6 +562,7 @@ def _build_vm(parsed: ParsedFile, name: str, directives: list[Directive], host: 
 
         if spec and loc is None and spec.startswith(("mem:", "io:", "pci:", "devid:")):
             loc = _parse_pass_loc(spec)
+            locations.append(loc)
 
         vm.passthrough.append(
             Passthrough(
@@ -542,6 +577,8 @@ def _build_vm(parsed: ParsedFile, name: str, directives: list[Directive], host: 
                 source=directive.file,
                 line=directive.line,
                 directives=subdirectives,
+                locations=locations,
+                intrs=intrs,
             )
         )
 

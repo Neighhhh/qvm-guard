@@ -154,6 +154,89 @@ class PassThroughTests(unittest.TestCase):
         findings = [finding for finding in lint(system) if finding.rule_id == "QVM009"]
         self.assertTrue(any("Host interrupt vector 57" in finding.message for finding in findings))
 
+    def test_multiple_intr_options_in_one_pass_are_checked(self) -> None:
+        system = lint_bodies(
+            [
+                (
+                    "a.qvmconf",
+                    BASE.format(
+                        name="guest-a",
+                        extra=(
+                            "pass\n"
+                            "    loc mem:0xfe200000,0x1000,rn\n"
+                            "    intr 57=57\n"
+                            "    intr 58=58"
+                        ),
+                    ),
+                ),
+                (
+                    "b.qvmconf",
+                    BASE.format(
+                        name="guest-b",
+                        extra=(
+                            "pass\n"
+                            "    loc mem:0xfe400000,0x1000,rn\n"
+                            "    intr 59=58"
+                        ),
+                    ),
+                ),
+            ]
+        )
+        findings = [finding for finding in lint(system) if finding.rule_id == "QVM009"]
+        self.assertTrue(
+            any("Host interrupt vector 58" in finding.message for finding in findings)
+        )
+
+    def test_multiple_loc_options_in_one_pass_are_checked(self) -> None:
+        system = lint_bodies(
+            [
+                (
+                    "a.qvmconf",
+                    BASE.format(
+                        name="guest-a",
+                        extra=(
+                            "pass\n"
+                            "    loc mem:0xfe200000,0x1000,rn\n"
+                            "    loc mem:0xfe300000,0x1000,rn"
+                        ),
+                    ),
+                ),
+                (
+                    "b.qvmconf",
+                    BASE.format(
+                        name="guest-b",
+                        extra="pass\n    loc mem:0xfe300800,0x1000,rn",
+                    ),
+                ),
+            ]
+        )
+        findings = [finding for finding in lint(system) if finding.rule_id == "QVM009"]
+        self.assertTrue(
+            any("0xfe300000" in finding.message for finding in findings)
+        )
+
+    def test_same_device_id_range_across_vms_is_critical(self) -> None:
+        system = lint_bodies(
+            [
+                (
+                    "a.qvmconf",
+                    BASE.format(
+                        name="guest-a",
+                        extra="pass devid:0,0x10000",
+                    ),
+                ),
+                (
+                    "b.qvmconf",
+                    BASE.format(
+                        name="guest-b",
+                        extra="pass devid:0x8000,0x10000",
+                    ),
+                ),
+            ]
+        )
+        findings = [finding for finding in lint(system) if finding.rule_id == "QVM009"]
+        self.assertTrue(any("Device ID range" in finding.message for finding in findings))
+
     def test_same_host_pci_function_across_vms_is_critical(self) -> None:
         system = lint_bodies(
             [

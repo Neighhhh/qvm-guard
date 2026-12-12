@@ -37,7 +37,7 @@ python3 -m unittest discover -s tests -q
 Observed:
 
 ```
-Ran 58 tests
+Ran 61 tests
 OK
 ```
 

@@ -127,8 +127,13 @@ def _vm_to_dict(vm: VM, host) -> dict:
                 "blob_type": passthrough.blob_type,
                 "spec": passthrough.spec,
                 "loc": passthrough.loc.raw if passthrough.loc is not None else None,
+                "locations": [loc.raw for loc in passthrough.locations],
                 "intr": passthrough.intr,
                 "host_vector": passthrough.host_vector,
+                "intrs": [
+                    {"guest": guest, "host_vector": host_vector}
+                    for guest, host_vector in passthrough.intrs
+                ],
                 "devid": passthrough.devid,
                 "sched": passthrough.sched,
                 "name": passthrough.name,

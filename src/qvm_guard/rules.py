@@ -4,7 +4,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
-from .model import HypervisorSystem, VCPU, VDev, VM
+from .model import HypervisorSystem, PassLoc, VCPU, VDev, VM
 from .util import format_bytes, sort_key, unique_preserve_order
 
 X86_ONLY_VDEVS = {
@@ -334,8 +334,13 @@ def rule_memory_budget(system: HypervisorSystem) -> list[Finding]:
     return []
 
 
-def _pass_host_range(passthrough) -> tuple[int, int] | None:
-    loc = passthrough.loc
+def _pass_locations(passthrough) -> list[PassLoc]:
+    if passthrough.locations:
+        return list(passthrough.locations)
+    return [passthrough.loc] if passthrough.loc is not None else []
+
+
+def _location_host_range(loc: PassLoc) -> tuple[int, int] | None:
     if loc is None or loc.kind not in {"mem", "io"}:
         return None
     start = loc.host_start if loc.host_start is not None else loc.guest_start
@@ -345,6 +350,16 @@ def _pass_host_range(passthrough) -> tuple[int, int] | None:
 
 
 def _pass_label(passthrough, kind: str = "loc") -> str:
+    if kind == "intr" and passthrough.intrs:
+        parts = []
+        for guest, host_vector in passthrough.intrs:
+            if guest is None:
+                continue
+            parts.append(
+                f"intr {guest}" + (f"={host_vector}" if host_vector is not None else "")
+            )
+        if parts:
+            return "pass " + ", ".join(parts)
     if kind == "intr" and passthrough.intr:
         suffix = f"={passthrough.host_vector}" if passthrough.host_vector is not None else ""
         return f"pass intr {passthrough.intr}{suffix}"
@@ -403,26 +418,31 @@ def rule_pass_through_conflicts(system: HypervisorSystem) -> list[Finding]:
     ranges: list[tuple[VM, object, int, int]] = []
     pci: dict[str, list[tuple[VM, object]]] = defaultdict(list)
     interrupts: dict[int, list[tuple[VM, object]]] = defaultdict(list)
-    devids: dict[str, list[tuple[VM, object]]] = defaultdict(list)
+    devid_ranges: list[tuple[VM, object, int, int]] = []
 
     for vm in system.vms:
         for passthrough in vm.passthrough:
-            host_range = _pass_host_range(passthrough)
-            if host_range is not None:
-                ranges.append((vm, passthrough, host_range[0], host_range[1]))
+            for loc in _pass_locations(passthrough):
+                host_range = _location_host_range(loc)
+                if host_range is not None:
+                    ranges.append((vm, passthrough, host_range[0], host_range[1]))
 
-            if passthrough.loc is not None and passthrough.loc.kind == "pci":
-                bdf = passthrough.loc.host_bdf or passthrough.loc.guest_bdf
-                if bdf:
-                    pci[bdf].append((vm, passthrough))
+                if loc.kind == "pci":
+                    bdf = loc.host_bdf or loc.guest_bdf
+                    if bdf:
+                        pci[bdf].append((vm, passthrough))
 
-            if passthrough.host_vector is not None:
-                # Guest interrupt numbers are per-VM namespaces. Only an
-                # explicitly pinned host vector can collide across guests.
-                interrupts[passthrough.host_vector].append((vm, passthrough))
+                if loc.kind == "devid":
+                    start = loc.host_start if loc.host_start is not None else loc.guest_start
+                    if start is not None and loc.length is not None:
+                        devid_ranges.append((vm, passthrough, start, start + loc.length))
 
-            if passthrough.devid:
-                devids[passthrough.devid].append((vm, passthrough))
+            intrs = passthrough.intrs or [(passthrough.intr, passthrough.host_vector)]
+            for _, host_vector in intrs:
+                if host_vector is not None:
+                    # Guest interrupt numbers are per-VM namespaces. Only an
+                    # explicitly pinned host vector can collide across guests.
+                    interrupts[host_vector].append((vm, passthrough))
 
     for index, (vm_a, pass_a, start_a, end_a) in enumerate(ranges):
         for vm_b, pass_b, start_b, end_b in ranges[index + 1 :]:
@@ -464,8 +484,36 @@ def rule_pass_through_conflicts(system: HypervisorSystem) -> list[Finding]:
             f"Host interrupt vector {vector}", owners, findings, kind="intr"
         )
 
-    for devid, owners in sorted(devids.items()):
-        _duplicate_resource_findings(f"Device ID range {devid}", owners, findings)
+    for index, (vm_a, pass_a, start_a, end_a) in enumerate(devid_ranges):
+        for vm_b, pass_b, start_b, end_b in devid_ranges[index + 1 :]:
+            if not (start_a < end_b and start_b < end_a):
+                continue
+            resource = f"Host Device ID range {start_a:#x}-{end_a - 1:#x}"
+            if vm_a is vm_b:
+                findings.append(
+                    Finding(
+                        "QVM010",
+                        "warning",
+                        f"{resource} is passed through more than once inside {vm_a.name}.",
+                        file=str(pass_b.source),
+                        line=pass_b.line,
+                        vm=vm_a.name,
+                        fix="Remove the duplicate Device ID range.",
+                    )
+                )
+            else:
+                findings.append(
+                    Finding(
+                        "QVM009",
+                        "critical",
+                        f"{resource} is passed through to {vm_a.name} and {vm_b.name}. "
+                        "Two guests must not control the same host Device ID range.",
+                        file=str(pass_b.source),
+                        line=pass_b.line,
+                        vm=f"{vm_a.name}, {vm_b.name}",
+                        fix="Give each VM a distinct host Device ID range.",
+                    )
+                )
 
     return findings
 

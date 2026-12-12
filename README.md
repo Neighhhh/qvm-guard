@@ -146,7 +146,7 @@ python3 -m unittest discover -s tests -v
 make fuzz
 ```
 
-- **58 tests** cover the parser, pass-through model, 28-rule matrix, scheduling, affinity/migration, fixer, CLI, host manifest, QNX's documented example, and the dryrun contrast.
+- **61 tests** cover the parser, pass-through model, 28-rule matrix, scheduling, affinity/migration, fixer, CLI, host manifest, QNX's documented example, and the dryrun contrast.
 - **Every rule** QVM001–QVM028 has a minimal failing and passing fixture in `tests/test_rule_matrix.py`.
 - **Fuzzing:** fixed-seed runs over 1,000,000 parser inputs and 10,000 model inputs with 0 crashes.
 - **SARIF 2.1.0** output works with GitHub Code Scanning and other SARIF consumers.
