@@ -11,9 +11,9 @@ The second is the valuable one. `qvm dryrun` initializes a VM and exits before l
 
 ## Requirements
 
-1. **QNX Everywhere license** (free non-commercial) and a myQNX account.
-   - Get it at <https://qnx.software/en/developers/get-started/qnx-everywhere>.
-   - QNX Everywhere now includes QNX Hypervisor 8.0.
+1. **A no-charge non-commercial QNX SDP 8.0 license** and a myQNX account.
+   - QNX may label it "QNX Non-Commercial License" or "QNX Everywhere"; the non-commercial license is the core of QNX Everywhere.
+   - QNX Everywhere now includes QNX Hypervisor 8.0; the plain SDP entitlement is enough for the Tier 1 QNX OS boot.
 2. **QNX SDP 8.0 + QNX Hypervisor** installed through QNX Software Center.
 3. **A supported development host.** QNX SDP officially supports Ubuntu 20.04/22.04/24.04 and RHEL 9. Colab is Ubuntu 22.04; Arch is not officially supported.
 4. **Hardware virtualization for `qvm`.** The hypervisor needs VMX/SVM. If QNX runs inside QEMU, the host must expose KVM and nested virtualization.

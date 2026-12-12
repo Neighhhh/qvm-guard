@@ -2,6 +2,8 @@
 
 This is the **Tier 1** path: run QNX 8.0 itself under QEMU TCG in Colab, capture real QNX boot/toolchain evidence, and optionally run QVM Guard inside QNX if the image has Python.
 
+A **no-charge non-commercial QNX SDP 8.0 license is sufficient** for this path. The portal may label it "QNX Non-Commercial License" instead of "QNX Everywhere"; the QNX Non-Commercial License is the core of QNX Everywhere. You do not need the QNX Hypervisor entitlement for Tier 1.
+
 It does **not** prove `qvm`/QNX Hypervisor. Colab has no VMX/SVM or `/dev/kvm`; the hypervisor needs hardware virtualization. Do not present this as a `qvm` transcript.
 
 ## 0. What to capture
@@ -66,26 +68,39 @@ Alternatively use Colab secrets via `google.colab.userdata`.
 
 ### Install QNX Software Center and SDP 8.0
 
-The installer may prompt for a license agreement. Accept it in the cell output; if it needs interactive input, run it in a terminal-style cell or use `pexpect`.
+QNX documents a headless installer invocation that accepts the EULA and skips the GUI/auto-start:
 
 ```bash
 chmod +x /content/qnx-setup.run
-/content/qnx-setup.run
+/content/qnx-setup.run force-override disable-auto-start agree-to-license-terms /content/qnxinstall
 ```
 
-Then install SDP 8.0 with the QSC command line (headless):
+The QSC CLI is then at `/content/qnxinstall/qnxsoftwarecenter/qnxsoftwarecenter_clt`.
+
+Activate the license. If only one license is deployed to the account, `-activateAll` avoids copying the key:
 
 ```bash
-~/qnx/qnxsoftwarecenter/qnxsoftwarecenter_clt \
-  -myqnx.user "$QNX_USER" -myqnx.password "$QNX_PASSWORD" \
-  -addLicenseKey "$QNX_LICENSE_KEY"
+QSC=/content/qnxinstall/qnxsoftwarecenter/qnxsoftwarecenter_clt
 
-~/qnx/qnxsoftwarecenter/qnxsoftwarecenter_clt \
-  -myqnx.user "$QNX_USER" -myqnx.password "$QNX_PASSWORD" \
-  -cleanInstall -mirrorBaseline qnx800 \
-  -installBaseline com.qnx.qnx800 \
-  -destination /content/qnx800
+$QSC -syncLicenseKeys \
+  -myqnx.user="$QNX_USER" -myqnx.password="$QNX_PASSWORD" \
+  -activateAll -listLicenseKeys
 ```
+
+If `-activateAll` is not accepted, use `-addLicenseKey "$QNX_LICENSE_KEY"` instead.
+
+Mirror package metadata, then install SDP 8.0:
+
+```bash
+$QSC -mirror -myqnx.user="$QNX_USER" -myqnx.password="$QNX_PASSWORD"
+
+$QSC -cleanInstall \
+  -destination /content/qnx800 \
+  -installBaseline com.qnx.qnx800 \
+  -myqnx.user="$QNX_USER" -myqnx.password="$QNX_PASSWORD"
+```
+
+The SDP install is several gigabytes; give it time. If the license is not found, check that the QSC command runs as the same user whose home directory contains the license (`~/.qnx/license`).
 
 Verify:
 
