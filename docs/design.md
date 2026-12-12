@@ -21,11 +21,13 @@ A QNX Hypervisor system is assembled from multiple hand-written `.qvmconf` files
 3. Run deterministic lint rules with clear severities and fixes.
 4. Generate a static HTML topology report and a machine-readable JSON result.
 5. Support CI (`--format json`, exit codes) and a `fix` mode for safe, deterministic repairs.
-6. Ship a realistic mixed-criticality demo and a short codelab.
+6. Simulate fixed-priority preemptive vCPU scheduling against periodic workloads and show deadline misses as a Gantt timeline.
+7. Ship a realistic mixed-criticality demo and a short codelab.
 
 ## Non-goals (MVP)
 
 - Running `qvm` or booting a guest (optional evidence, not required).
+- A certified QNX timing guarantee. The scheduler is a design-time model, not a replacement for measurement.
 - Full coverage of every QNX Hypervisor option. Unknown options are preserved and warned, never silently dropped.
 - A general-purpose YAML/INI linter. The value is the QNX resource model and rules.
 
@@ -39,14 +41,18 @@ host.json ───────────────────────�
                            resource model
                         (host + VMs + devices)
                                   │
-                                  ▼
-                             rule engine
-                                  │
               ┌───────────────────┼───────────────────┐
               ▼                   ▼                   ▼
-          CLI report         HTML topology        fix engine
-          (JSON/text)          (static)          (patched config)
+          rule engine       scheduler simulator    fix engine
+              │                   │                   │
+              └───────────┬───────┴───────────────────┘
+                          ▼
+              CLI / JSON · HTML topology · Gantt · diff
 ```
+
+`workloads.json` supplies the period, execution time, and deadline per vCPU. The
+scheduler is a separate pure function over the resource model, so the rule engine
+and the timeline can be tested independently.
 
 ### Parser
 
@@ -73,6 +79,37 @@ VM model:
 - Memory: RAM/ROM/reserve ranges in guest-physical address space.
 - vdevs: type, name, `loc`, `intr`, `hostdev`, `peer`, `reg`.
 - Passthrough: host device claims.
+
+### Scheduling simulator
+
+`workloads.json`:
+
+```json
+{
+  "horizon_us": 10000,
+  "vms": {
+    "infotainment-vm": {
+      "vcpus": {
+        "0": {"period_us": 1000, "exec_us": 400, "deadline_us": 1000}
+      }
+    }
+  }
+}
+```
+
+For each pCPU:
+
+- Model a periodic job per vCPU: release at `period` multiples, `exec_us` budget,
+  deadline `release + deadline_us`.
+- At each microsecond, run the highest-priority ready vCPU; FIFO within equal
+  priority. Count a miss when a job passes its deadline unfinished.
+- Emit merged timeline segments and per-task statistics (jobs, completed, missed,
+  runtime, max response).
+
+The simulator only models vCPUs pinned to one pCPU. Floating and multi-pCPU vCPUs
+are reported as "not modeled" with instructions to pin them. Interrupts, host
+threads, cache effects, and the guest scheduler are out of scope; the report
+states this explicitly.
 
 ### Rule catalog
 
@@ -107,7 +144,8 @@ Severities are stable and documented. Rules are pure functions over the model, s
 ```
 qvm-guard lint <config-dir-or-files> --host host.json [--root image-root]
 qvm-guard lint ... --format json
-qvm-guard report ... --html report.html
+qvm-guard report ... --workloads workloads.json --html report.html
+qvm-guard simulate ... --workloads workloads.json [--format json]
 qvm-guard fix ... --out fixed/
 qvm-guard host --out host.json
 qvm-guard demo
@@ -150,21 +188,30 @@ Expected findings:
 - QVM004 critical: infotainment vCPUs share pCPU 0 with each other and with the safety vCPU.
 - QVM008 error: 2 + 14 + 1 = 17 GB > 16 GB host memory.
 - QVM009 critical: `/dev/qvmdisk0` claimed by both infotainment and cluster.
-- QVM013 warning: `/vm/images/android.img` not found.
+- QVM013 warning: guest images are placeholders.
 
-`examples/mixed-criticality-fixed/` reassigns the infotainment vCPUs to pCPU 2/3, reduces RAM to 12 GB, and moves cluster to `/dev/qvmdisk1`.
+`workloads.json` adds a periodic workload per vCPU:
 
-## 5-day plan
+| VM | vCPU | Period | Exec | Deadline |
+|---|---|---|---|---|
+| safety-vm | 0, 1 | 1 ms | 300 µs | 1 ms |
+| infotainment-vm | 0, 1 | 1 ms | 400 µs | 1 ms |
+| cluster-vm | 0, 1 | 1 ms | 200 µs | 1 ms |
+
+On the broken placement, pCPU 0 must supply 300 + 400 + 400 = 1100 µs per 1 ms period. `infotainment-vm/vCPU0` (priority 5) misses all 10 deadlines in the 10 ms horizon. The fixed placement puts each vCPU on its own pCPU and reports zero misses.
+
+`examples/mixed-criticality-fixed/` reassigns the infotainment vCPUs to pCPU 2/3, reduces RAM to 12 GB, keeps the cluster on `/dev/qvmdisk0`, and moves infotainment to `/dev/qvmdisk1`.
+
+## Plan
 
 | Day | Work |
 |---|---|
-| Dec 9 | Repo, parser, AST, host manifest, sample configs, parser tests |
-| Dec 10 | Resource model, rule engine, CLI, JSON output, rule tests |
-| Dec 11 | Static HTML topology report, fix engine, diff output |
-| Dec 12 | QNX sample configs and evidence, codelab, report polish |
-| Dec 13 | README, demo script, video recording |
-| Dec 14 | Submit early on Devpost |
-| Dec 15 | Buffer and final checks |
+| Dec 9-10 | Parser, model, rules, CLI, report, fixer, tests |
+| Dec 11 | QNX docs fixture, codelab, docs, before/after reports |
+| Dec 12 | Scheduling simulator, Gantt report, simulation tests, screenshots |
+| Dec 13 | Studio/UI polish if time, final screenshots, video draft |
+| Dec 14 | Public repo, video, Devpost submission |
+| Dec 15 | Final review and buffer; deadline 00:30 IST Dec 16 |
 
 ## QNX evidence
 
@@ -175,7 +222,8 @@ Expected findings:
 
 ## Risks
 
-- **Static-only perception.** Mitigate with real QNX sample configs, doc citations, and a `qvm` dry-run transcript if possible.
+- **Static-only perception.** Mitigate with the scheduling Gantt, QNX's documented sample, doc citations, and a `qvm` dry-run transcript if possible.
+- **Simulation overclaim.** The scheduler is a vCPU-only model; the report explicitly excludes interrupts, host threads, cache, and the guest scheduler. Do not call it a QNX timing guarantee.
 - **Unknown options.** Preserve and warn; do not claim full coverage.
 - **No hypervisor runtime in Colab.** Nested virtualization may be unavailable. The core product does not depend on it; runtime validation is a bonus.
-- **Scope creep.** Ship the rule engine and report first; add fixes only where deterministic.
+- **Scope creep.** The CLI/report/simulator is v1. The Studio UI is a stretch layer; it must not destabilize the v1 path.

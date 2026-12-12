@@ -2,9 +2,9 @@
 
 ## Catch a mixed-criticality QNX Hypervisor bug in 10 minutes
 
-This codelab takes a three-VM automotive hypervisor configuration with two subtle bugs and shows how to catch and fix them before boot.
+This codelab takes a three-VM automotive hypervisor configuration with two subtle bugs and shows how to catch the config problem, see the deadline miss it causes, and repair it before boot.
 
-**You need:** Python 3.10+ and this repository. No QNX installation is required for the static lab; a QNX Hypervisor host is optional for the `qvm` dry-run step.
+**You need:** Python 3.10+ and this repository. No QNX installation is required for the static lab or the scheduling what-if; a QNX Hypervisor host is optional for the `qvm` dry-run step.
 
 **Prefer Google Colab?** Open [`QVM_Guard_Colab.ipynb`](QVM_Guard_Colab.ipynb) and replace `<repo-url>` with the public repository URL.
 
@@ -30,6 +30,11 @@ CRITICAL  QVM004  pCPU 0 is shared by safety-vm/vCPU0 (prio 10), ...
 CRITICAL  QVM009  Host device /dev/qvmdisk0 is claimed by multiple VMs: ...
 ERROR     QVM008  Guest RAM totals 17.0 GiB, but the host has only 16.0 GiB ...
 WARNING   QVM013  ... guest image ... does not exist ...
+
+Scheduling what-if (10.0 ms, fixed-priority vCPU model)
+  pCPU 0: 100.0% utilized; 10 missed job(s)
+  ...
+  infotainment-vm/vCPU0  prio 5  400/1000us  10/10 job(s) missed
 ```
 
 The demo writes `demo-out/report.html`. Open it in a browser.
@@ -44,10 +49,24 @@ Look at pCPU 0. It has three vCPUs:
 
 QNX's Hypervisor guide explains why this is dangerous: two vCPUs on one pCPU can cause timeouts, delays, and spin loops; different priorities can starve the lower-priority vCPU. `qvm` will accept the syntax. The system may boot. The failure appears later as an unpredictable real-time bug.
 
-### 4. Read the memory and device panels
+### 4. Run the scheduling what-if
 
-- Guest RAM is 17.0 GiB on a 16.0 GiB host. qvm cannot allocate the guests.
-- `/dev/qvmdisk0` is claimed by both `infotainment-vm` and `cluster-vm`. A host device can only be owned by one VM.
+```bash
+qvm-guard simulate examples/mixed-criticality \
+  --host examples/mixed-criticality/host.json \
+  --workloads examples/mixed-criticality/workloads.json
+```
+
+The workload file gives every vCPU a period, execution time, and deadline. On pCPU 0, the three vCPUs demand 300 + 400 + 400 = 1100 µs per 1 ms period. The simulation shows the consequence:
+
+```
+pCPU 0: 100.0% utilized; 10 missed job(s)
+  infotainment-vm/vCPU0  prio 5  400/1000us  10/10 job(s) missed
+```
+
+Open `demo-out/report.html` and scroll to **Scheduling what-if**. The Gantt row for pCPU 0 shows the safety vCPU and the higher-priority infotainment vCPU running; the lowest-priority vCPU never completes.
+
+The model is intentionally honest: it covers vCPU scheduling only. It does not model interrupts, host threads, cache effects, or the guest scheduler.
 
 ### 5. Generate a fix
 
@@ -70,11 +89,29 @@ Open `fixed/diff.patch`. QVM Guard:
 qvm-guard lint fixed \
   --host examples/mixed-criticality/host.json \
   --root examples/mixed-criticality
+
+qvm-guard simulate fixed \
+  --host examples/mixed-criticality/host.json \
+  --workloads examples/mixed-criticality/workloads.json
 ```
 
-The critical and error findings are gone. The remaining warnings are the intentionally missing guest images.
+The critical and error findings are gone, and the simulation reports no deadline misses. The remaining warnings are the intentionally missing guest images.
 
-### 7. Optional: validate with qvm on QNX
+### 7. Compare with the clean reference
+
+```bash
+qvm-guard lint examples/mixed-criticality-fixed \
+  --host examples/mixed-criticality-fixed/host.json \
+  --root examples/mixed-criticality-fixed
+
+qvm-guard simulate examples/mixed-criticality-fixed \
+  --host examples/mixed-criticality-fixed/host.json \
+  --workloads examples/mixed-criticality-fixed/workloads.json
+```
+
+Expected: `0 critical, 0 error, 0 warning, 0 info` and no deadline misses.
+
+### 8. Optional: validate with qvm on QNX
 
 On a QNX Hypervisor host:
 
@@ -84,10 +121,11 @@ qnx/validate-with-qvm.sh examples/mixed-criticality/safety.qvmconf
 
 The helper appends `dryrun`, runs `qvm`, and prints the result. This is the runtime counterpart to the static lint.
 
-### 8. Use it on your own config
+### 9. Use it on your own config
 
 ```bash
 qvm-guard lint my-vm.qvmconf --host my-host.json --root /vm/images
+qvm-guard simulate my-vm.qvmconf --host my-host.json --workloads my-workloads.json
 ```
 
 `host.json` describes the physical host: pCPU count, clusters, memory, and devices. See `examples/mixed-criticality/host.json` for the format.
@@ -96,8 +134,9 @@ qvm-guard lint my-vm.qvmconf --host my-host.json --root /vm/images
 
 - QNX Hypervisor configs can be syntactically valid but operationally unsafe.
 - `qvm` validates at boot; QVM Guard validates before deployment and in CI.
-- The dangerous cases are resource conflicts across VMs: pCPU pinning, host memory, and device ownership.
-- A static model can catch these early and produce a reviewable diff.
+- The dangerous cases are cross-resource: pCPU pinning, host memory, and device ownership.
+- A periodic workload model turns a rule into a deadline miss you can see.
+- A static model can produce a reviewable, conflict-free diff before boot.
 
 ### QNX references
 

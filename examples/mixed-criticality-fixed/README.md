@@ -13,8 +13,12 @@ Run:
 qvm-guard lint examples/mixed-criticality-fixed \
   --host examples/mixed-criticality-fixed/host.json \
   --root examples/mixed-criticality-fixed
+
+qvm-guard simulate examples/mixed-criticality-fixed \
+  --host examples/mixed-criticality-fixed/host.json \
+  --workloads examples/mixed-criticality-fixed/workloads.json
 ```
 
-Expected: `0 critical, 0 error, 0 warning, 0 info`.
+Expected: `0 critical, 0 error, 0 warning, 0 info` and no deadline misses.
 
 The `vm/images/*` files are empty placeholders. They exist only to exercise the `load` path check; they are not bootable QNX images.

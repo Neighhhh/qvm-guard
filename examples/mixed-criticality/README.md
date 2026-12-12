@@ -19,6 +19,18 @@ This is a synthetic but realistic automotive QNX Hypervisor system used by QVM G
 3. **Host device conflict.** `/dev/qvmdisk0` is claimed by both infotainment and cluster. A host device can only be owned by one VM at a time.
 4. **Missing images.** The `load` paths are placeholders; with `--root` QVM Guard reports them as warnings.
 
+## Workloads
+
+`workloads.json` gives each vCPU a period, execution time, and deadline:
+
+| VM | vCPU | Period | Exec | Deadline |
+|---|---|---|---|---|
+| safety-vm | 0, 1 | 1 ms | 300 µs | 1 ms |
+| infotainment-vm | 0, 1 | 1 ms | 400 µs | 1 ms |
+| cluster-vm | 0, 1 | 1 ms | 200 µs | 1 ms |
+
+On the broken placement, pCPU 0 must supply 300 + 400 + 400 = 1100 µs per 1 ms period. `infotainment-vm/vCPU0` (priority 5) misses all 10 deadlines in the 10 ms horizon.
+
 ## Run it
 
 ```bash
@@ -27,7 +39,13 @@ qvm-guard demo
 PYTHONPATH=src python3 -m qvm_guard demo
 ```
 
-Expected: `2 critical, 1 error, 3 warning, 0 info`.
+Expected: `2 critical, 1 error, 3 warning, 0 info` plus `10/10 job(s) missed` for `infotainment-vm/vCPU0`.
+
+To run only the scheduling what-if:
+
+```bash
+qvm-guard simulate . --host host.json --workloads workloads.json
+```
 
 ## Fix it
 

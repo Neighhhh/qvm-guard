@@ -11,6 +11,7 @@ from .host import load_host, write_host_manifest
 from .model import build_system
 from .report import render_json, render_text, write_report
 from .rules import exit_code, lint, summarize
+from .simulation import load_workloads, render_text as render_simulation_text, simulate
 
 
 def _load_paths(paths: list[str]) -> list[Path]:
@@ -54,14 +55,39 @@ def _cmd_lint(args) -> int:
     return exit_code(findings)
 
 
+def _build_simulation(system, workloads_path: str | None, horizon_us: int | None = None):
+    if not workloads_path:
+        return None
+    workloads, horizon = load_workloads(Path(workloads_path), system)
+    if horizon_us:
+        horizon = horizon_us
+    return simulate(system, workloads, horizon)
+
+
 def _cmd_report(args) -> int:
     system = _build(args)
     findings = lint(system)
+    simulation = _build_simulation(system, getattr(args, "workloads", None), getattr(args, "horizon_us", None))
     output = Path(args.html)
-    write_report(output, system, findings)
+    write_report(output, system, findings, simulation)
     print(f"Wrote {output}")
     _print_summary(findings)
+    if simulation is not None:
+        print()
+        print(render_simulation_text(simulation))
     return exit_code(findings)
+
+
+def _cmd_simulate(args) -> int:
+    system = _build(args)
+    simulation = _build_simulation(system, args.workloads, args.horizon_us)
+    if simulation is None:
+        raise ValueError("--workloads is required for simulate")
+    if args.format == "json":
+        print(json.dumps(simulation.to_dict(), indent=2))
+    else:
+        print(render_simulation_text(simulation))
+    return 2 if simulation.total_missed else 0
 
 
 def _cmd_fix(args) -> int:
@@ -118,10 +144,17 @@ def _cmd_demo(args) -> int:
     print(render_text(system, findings))
     print()
 
+    simulation = None
+    workloads_path = examples / "workloads.json"
+    if workloads_path.exists():
+        simulation = _build_simulation(system, str(workloads_path))
+        print(render_simulation_text(simulation))
+        print()
+
     output_dir = Path(args.out)
     output_dir.mkdir(parents=True, exist_ok=True)
     report_path = output_dir / "report.html"
-    write_report(report_path, system, findings)
+    write_report(report_path, system, findings, simulation)
     print(f"Report: {report_path}")
 
     result = write_fixed(system, output_dir / "fixed")
@@ -133,6 +166,14 @@ def _cmd_demo(args) -> int:
     print()
     print("After fix:")
     _print_summary(result.remaining)
+
+    if workloads_path.exists():
+        fixed_system = build_system(result.files, host, root=examples)
+        fixed_simulation = _build_simulation(fixed_system, str(workloads_path))
+        if fixed_simulation is not None:
+            print()
+            print("After fix — scheduling what-if:")
+            print(render_simulation_text(fixed_simulation))
     return 0
 
 
@@ -156,7 +197,18 @@ def build_parser() -> argparse.ArgumentParser:
     report_parser.add_argument("--host", help="host resource manifest (JSON)")
     report_parser.add_argument("--root", help="root directory for guest image checks")
     report_parser.add_argument("--html", default="qvm-guard-report.html", help="output HTML path")
+    report_parser.add_argument("--workloads", help="workload JSON for the scheduling what-if")
+    report_parser.add_argument("--horizon-us", type=int, help="override the simulation horizon")
     report_parser.set_defaults(func=_cmd_report)
+
+    simulate_parser = subparsers.add_parser("simulate", help="run the deadline scheduling what-if")
+    simulate_parser.add_argument("paths", nargs="+", help=".qvmconf files or directories")
+    simulate_parser.add_argument("--host", help="host resource manifest (JSON)")
+    simulate_parser.add_argument("--root", help="root directory for guest image checks")
+    simulate_parser.add_argument("--workloads", required=True, help="workload JSON")
+    simulate_parser.add_argument("--horizon-us", type=int, help="override the simulation horizon")
+    simulate_parser.add_argument("--format", choices=("text", "json"), default="text")
+    simulate_parser.set_defaults(func=_cmd_simulate)
 
     fix_parser = subparsers.add_parser("fix", help="write normalized, repaired configs and a diff")
     fix_parser.add_argument("paths", nargs="+", help=".qvmconf files or directories")

@@ -12,6 +12,16 @@ No. QVM Guard is a host-side Python tool. It parses the QNX Hypervisor 8.0 `.qvm
 
 No. Syntax is the easy part. QVM Guard builds a host + VM resource model: pCPUs and clusters, vCPU pinning and priorities, guest memory, vdev MMIO/IRQ assignment, and host-device ownership. The valuable rules are the cross-resource ones, such as multiple vCPUs on one pCPU and one host device claimed by two VMs.
 
+It also includes a scheduling what-if: given a period, execution time, and deadline per vCPU, it simulates fixed-priority preemptive vCPU scheduling on each pCPU and shows the deadline misses as a Gantt timeline.
+
+## Is the scheduling simulation a QNX timing guarantee?
+
+No. It is an approximate fixed-priority preemptive vCPU-only model with FIFO within equal priority. It does not model interrupts, host threads, cache effects, or the guest scheduler. It is useful for comparing placements and demonstrating why a pinning conflict matters; it is not a substitute for measurement on the target. The report says this explicitly.
+
+## Does the simulation require a QNX runtime?
+
+No. It runs on the host from the parsed configuration and the `workloads.json` file. The optional `qvm` dry-run is separate runtime evidence.
+
 ## How is it different from the other QNX tools?
 
 - `qvm` validates at boot, on the target.

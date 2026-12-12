@@ -56,7 +56,8 @@ The following are intentionally host-side and do not require QNX:
 - Parsing `.qvmconf` syntax and contexts.
 - Building the host/VM resource model.
 - Linting ordering, pinning, memory, device, and interrupt conflicts.
-- Generating the HTML report and normalized fixed configs.
+- Simulating fixed-priority vCPU scheduling against periodic workloads.
+- Generating the HTML report, Gantt timelines, and normalized fixed configs.
 
 The following optional evidence requires a QNX Hypervisor host:
 
@@ -65,6 +66,20 @@ The following optional evidence requires a QNX Hypervisor host:
 - A `dryrun` config initializes the VM and exits before launching the guest.
 
 `qnx/validate-with-qvm.sh` is provided for that step. If no hypervisor-capable host is available, the tool remains a valid host-side analyzer; the static rules are the deliverable.
+
+## Scheduling what-if model
+
+The simulator is a design-time model, not a QNX timing claim. It uses the vCPU priority and pCPU placement from the configuration plus a periodic workload per vCPU (period, execution time, deadline). On each pCPU it runs a fixed-priority preemptive schedule: the highest-priority ready vCPU executes; jobs that pass their deadline are counted as misses.
+
+This is the direct consequence of QNX's warning that multiple vCPUs on one pCPU can cause timeouts, delays, and spin loops, and that different priorities can starve a vCPU. The model uses fixed-priority preemption with FIFO within equal priority; it deliberately excludes interrupts, host threads, cache effects, and the guest scheduler. The report states those limits so the Gantt is read as a placement comparison, not a certificate.
+
+Relevant QNX documentation:
+
+- [vCPUs and hypervisor performance](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/perform/vcpu.html)
+- [`cpu` scheduling options](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/vm/cpu.html)
+- [Scheduling in a QNX virtual environment](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/virt/sched.html)
+
+The simulator is covered by tests: the broken demo placement misses 10/10 deadlines for `infotainment-vm/vCPU0`; the fixed placement misses none.
 
 ## Compatibility fixture
 
@@ -88,5 +103,7 @@ Expected findings:
 | QVM008 | error | 2 GB + 14 GB + ~1 GB > 16 GB host RAM |
 | QVM009 | critical | `/dev/qvmdisk0` is claimed by two VMs |
 | QVM013 | warning | guest image paths are not present in the example tree |
+
+With `workloads.json`, pCPU 0 must supply 300 + 400 + 400 = 1100 µs per 1 ms period. The scheduler reports `infotainment-vm/vCPU0` missing all 10 deadlines in the 10 ms horizon. The fixed placement reports zero deadline misses.
 
 The fix engine produces a clean configuration with no critical/error findings.

@@ -39,6 +39,73 @@ class CliTests(unittest.TestCase):
         self.assertEqual(payload["summary"]["critical"], 2)
         self.assertTrue(payload["findings"])
 
+    def test_simulate_broken_exit_code(self) -> None:
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            code = main(
+                [
+                    "simulate",
+                    str(EXAMPLES),
+                    "--host",
+                    str(EXAMPLES / "host.json"),
+                    "--workloads",
+                    str(EXAMPLES / "workloads.json"),
+                    "--format",
+                    "json",
+                ]
+            )
+
+        self.assertEqual(code, 2)
+        payload = json.loads(output.getvalue())
+        self.assertGreater(payload["summary"]["missed"], 0)
+        self.assertEqual(payload["summary"]["modeled"], 6)
+
+    def test_simulate_fixed_exit_code(self) -> None:
+        fixed = REPO_ROOT / "examples" / "mixed-criticality-fixed"
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            code = main(
+                [
+                    "simulate",
+                    str(fixed),
+                    "--host",
+                    str(fixed / "host.json"),
+                    "--workloads",
+                    str(fixed / "workloads.json"),
+                    "--format",
+                    "json",
+                ]
+            )
+
+        self.assertEqual(code, 0)
+        payload = json.loads(output.getvalue())
+        self.assertEqual(payload["summary"]["missed"], 0)
+
+    def test_report_with_workloads_includes_simulation(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            report = Path(temporary) / "report.html"
+            with contextlib.redirect_stdout(io.StringIO()):
+                code = main(
+                    [
+                        "report",
+                        str(EXAMPLES),
+                        "--host",
+                        str(EXAMPLES / "host.json"),
+                        "--root",
+                        str(EXAMPLES),
+                        "--workloads",
+                        str(EXAMPLES / "workloads.json"),
+                        "--html",
+                        str(report),
+                    ]
+                )
+
+            self.assertEqual(code, 2)
+            html = report.read_text(encoding="utf-8")
+            self.assertIn("Scheduling what-if", html)
+            self.assertIn("deadline miss", html)
+            self.assertIn("infotainment-vm/vCPU0", html)
+
     def test_report_writes_html(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             report = Path(temporary) / "report.html"
