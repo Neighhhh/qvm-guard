@@ -16,7 +16,7 @@ It also includes a scheduling what-if: given a period, execution time, and deadl
 
 ## Is the scheduling simulation a QNX timing guarantee?
 
-No. It is an approximate fixed-priority preemptive vCPU-only model with FIFO within equal priority. It does not model interrupts, host threads, cache effects, or the guest scheduler. It is useful for comparing placements and demonstrating why a pinning conflict matters; it is not a substitute for measurement on the target. The report says this explicitly.
+No. It is an approximate global fixed-priority preemptive vCPU model with FIFO within equal priority. It models multi-pCPU affinity and migration, so it can show a safety vCPU blocked on its pinned core while another pCPU is idle. It does not model interrupts, host threads, cache effects, context-switch cost, or the guest scheduler. It is useful for comparing placements and demonstrating why a pinning/affinity conflict matters; it is not a substitute for measurement on the target. The report says this explicitly.
 
 ## Does the simulation require a QNX runtime?
 
@@ -47,7 +47,7 @@ It is complementary: use it before `qvm` and alongside trace analysis after boot
 
 ## How is it tested?
 
-- 44 unit tests, including a 1-to-1 failing/passing fixture matrix for all 27 rules.
+- 47 unit tests, including a 1-to-1 failing/passing fixture matrix for all 27 rules and affinity/migration scenarios.
 - QNX's own documented `.qvmconf` example is a compatibility fixture.
 - `scripts/fuzz.py` ran 1,000,000 parser inputs and 10,000 model inputs with 0 crashes.
 - `qvm-guard lint --format sarif` emits SARIF 2.1.0 for code scanning.

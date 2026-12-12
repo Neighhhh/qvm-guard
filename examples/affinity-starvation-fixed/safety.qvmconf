@@ -1,0 +1,12 @@
+# Safety VM: one vCPU pinned to pCPU 0.
+system safety-vm
+
+ram 0x80000000,1G
+load /vm/images/safety.ifs
+
+cpu cluster _cpu-0 sched 10
+
+vdev ioapic
+    loc 0xf8000000
+    intr apic
+    name safety-ioapic

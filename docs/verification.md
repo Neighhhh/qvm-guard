@@ -33,7 +33,7 @@ python3 -m unittest discover -s tests -q
 Observed:
 
 ```
-Ran 44 tests in 0.928s
+Ran 47 tests in 0.928s
 OK
 ```
 
@@ -116,3 +116,21 @@ qvm-guard simulate examples/mixed-criticality-fixed \
 ```
 
 Observed: no deadline misses; exit code 0.
+
+## SMP / affinity starvation
+
+```bash
+qvm-guard simulate examples/affinity-starvation \
+  --host examples/affinity-starvation/host.json \
+  --workloads examples/affinity-starvation/workloads.json
+```
+
+Observed: pCPU 0 and 1 run the two infotainment vCPUs (affinity `{0,1}`), pCPU 2 runs the cluster, pCPU 3 is idle, and `safety-vm/vCPU0` (pinned to pCPU 0) misses 10/10 deadlines. Exit code 2.
+
+```bash
+qvm-guard simulate examples/affinity-starvation-fixed \
+  --host examples/affinity-starvation-fixed/host.json \
+  --workloads examples/affinity-starvation-fixed/workloads.json
+```
+
+Observed: pCPU 0 safety, pCPU 1/3 infotainment, pCPU 2 cluster; no deadline misses; exit code 0. `qvm-guard fix` on the broken scenario produces the same pCPU 1/3 placement.

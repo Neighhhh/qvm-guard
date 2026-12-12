@@ -100,19 +100,28 @@ VM model:
 }
 ```
 
-For each pCPU:
+Each vCPU has an affinity set derived from its `cluster`/`runmask`:
 
-- Model a periodic job per vCPU: release at `period` multiples, `exec_us` budget,
-  deadline `release + deadline_us`.
-- At each microsecond, run the highest-priority ready vCPU; FIFO within equal
-  priority. Count a miss when a job passes its deadline unfinished.
-- Emit merged timeline segments and per-task statistics (jobs, completed, missed,
-  runtime, max response).
+- A single-pCPU cluster is a fixed affinity `{n}`.
+- A multi-pCPU cluster is an affinity set, e.g. `{0,1}`; the vCPU may migrate.
+- A floating vCPU has affinity over all host pCPUs.
 
-The simulator only models vCPUs pinned to one pCPU. Floating and multi-pCPU vCPUs
-are reported as "not modeled" with instructions to pin them. Interrupts, host
-threads, cache effects, and the guest scheduler are out of scope; the report
-states this explicitly.
+The simulator models a periodic job per vCPU: release at `period` multiples,
+`exec_us` budget, deadline `release + deadline_us`. At each microsecond it assigns
+ready vCPUs to free pCPUs globally:
+
+- highest priority first; FIFO within equal priority;
+- at most one vCPU per pCPU per tick;
+- a vCPU stays on its previous pCPU when that pCPU is free and in its affinity,
+  otherwise it may migrate to another allowed pCPU;
+- if no pCPU in its affinity is free, the job waits.
+
+It emits merged timeline segments and per-task statistics (jobs, completed, missed,
+runtime, max response). This is what makes the affinity-starvation case visible:
+the safety vCPU can be blocked on pCPU 0 while pCPU 3 is idle.
+
+Interrupts, host threads, cache effects, context-switch cost, and the guest
+scheduler are out of scope; the report states this explicitly.
 
 ### Rule catalog
 
@@ -213,13 +222,15 @@ On the broken placement, pCPU 0 must supply 300 + 400 + 400 = 1100 µs per 1 ms 
 
 `examples/mixed-criticality-fixed/` reassigns the infotainment vCPUs to pCPU 2/3, reduces RAM to 12 GB, keeps the cluster on `/dev/qvmdisk0`, and moves infotainment to `/dev/qvmdisk1`.
 
+A second scenario, `examples/affinity-starvation/`, models multi-pCPU affinity: the safety vCPU is pinned to pCPU 0, two best-effort vCPUs have affinity `{0,1}`, and pCPU 3 is idle. The global scheduler runs the best-effort vCPUs on pCPU 0/1 and starves safety; the fix gives each best-effort vCPU its own pCPU. This is the layer Scheduloscope's single-core v1 does not model.
+
 ## Plan
 
 | Day | Work |
 |---|---|
 | Dec 9-10 | Parser, model, rules, CLI, report, fixer, tests |
 | Dec 11 | QNX docs fixture, codelab, docs, before/after reports |
-| Dec 12 | Scheduling simulator, Gantt report, simulation tests, screenshots |
+| Dec 12 | Global SMP/affinity simulator, Gantt report, affinity demo, tests, screenshots |
 | Dec 13 | Studio/UI polish if time, final screenshots, video draft |
 | Dec 14 | Public repo, video, Devpost submission |
 | Dec 15 | Final review and buffer; deadline 00:30 IST Dec 16 |

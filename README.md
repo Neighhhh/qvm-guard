@@ -1,6 +1,6 @@
 # QVM Guard
 
-**Design-time validation and scheduling what-if for QNX Hypervisor configurations.**
+**Design-time validation and multi-pCPU scheduling what-if for QNX Hypervisor configurations.**
 
 QVM Guard catches the resource conflicts and risky vCPU layouts that turn a mixed-criticality QNX Hypervisor system into a boot loop, a missed deadline, or a priority-inversion bug — before it reaches the target.
 
@@ -70,7 +70,7 @@ Each vCPU gets a periodic workload from `workloads.json`:
 }
 ```
 
-QVM Guard simulates fixed-priority preemptive vCPU scheduling on each pCPU. The broken placement produces:
+QVM Guard simulates fixed-priority preemptive vCPU scheduling globally across the host pCPUs, respecting each vCPU's affinity set. The broken placement produces:
 
 ```
 pCPU 0: 100.0% utilized; 10 missed job(s)
@@ -79,7 +79,23 @@ pCPU 0: 100.0% utilized; 10 missed job(s)
 
 On pCPU 0 the three vCPUs demand 300 + 400 + 400 = 1100 µs per 1 ms period. The infotainment vCPUs run at priorities 12 and 11; the safety vCPU at priority 10 gets only the leftover 200 µs and never completes a period. The report renders a Gantt timeline per pCPU with the missed task highlighted. After `qvm-guard fix`, every vCPU has its own pCPU and the same workload reports **no deadline misses**.
 
-This is an approximate vCPU-only model. It uses fixed-priority preemption with FIFO within equal priority; it does not model interrupts, host threads, cache effects, or the guest scheduler. Use it to compare placements, not as a QNX timing guarantee.
+This is an approximate vCPU-only model. It uses global fixed-priority preemption with affinity sets and FIFO within equal priority; it does not model interrupts, host threads, cache effects, context-switch cost, or the guest scheduler. Use it to compare placements, not as a QNX timing guarantee.
+
+## SMP and affinity: the layer Scheduloscope does not model
+
+Scheduloscope is a strong thread-level QNX scheduling analyzer, but its v1 README states that SMP scheduling with thread affinity is **not modelled yet**. QVM Guard is the hypervisor layer above it: it models multi-VM pCPU affinity and migration.
+
+`examples/affinity-starvation/` is a four-pCPU host where two best-effort infotainment vCPUs have affinity `{0,1}` and the safety vCPU is pinned to pCPU 0. The infotainment vCPUs occupy pCPU 0 and 1; pCPU 3 sits idle; the safety vCPU misses **10/10** deadlines. That is a platform placement bug, not a guest task-set bug.
+
+```bash
+qvm-guard simulate examples/affinity-starvation \
+  --host examples/affinity-starvation/host.json \
+  --workloads examples/affinity-starvation/workloads.json
+```
+
+![Affinity starvation report](docs/report-affinity.png)
+
+`qvm-guard fix` pins the infotainment vCPUs to pCPU 1 and 3, keeps the safety VM on pCPU 0, and re-simulates with zero misses. See [`docs/competitive.md`](docs/competitive.md) for a fair comparison and the complementary workflow.
 
 ## Before and after
 
@@ -225,7 +241,7 @@ python3 -m unittest discover -s tests -v
 make fuzz
 ```
 
-- **44 tests** cover the parser, rules, scheduling simulation, MMIO overlap, CLI, fixer, host manifest, fixed reference config, QNX's documented configuration example, and the `qvm dryrun` contrast.
+- **47 tests** cover the parser, rules, scheduling simulation, affinity/migration, MMIO overlap, CLI, fixer, host manifest, fixed reference config, QNX's documented configuration example, and the `qvm dryrun` contrast.
 - **1-to-1 rule matrix:** every rule (`QVM001` … `QVM027`) has a minimal failing fixture and a minimal passing fixture in `tests/test_rule_matrix.py`.
 - **Fuzzing:** `scripts/fuzz.py` ran **1,000,000** parser inputs and **10,000** model inputs with **0 crashes** (fixed seed, 87.1 s).
 - **SARIF:** `qvm-guard lint --format sarif` emits SARIF 2.1.0 with file/line locations for GitHub Code Scanning or GitLab CI annotations.

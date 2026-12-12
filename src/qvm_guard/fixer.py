@@ -33,7 +33,61 @@ def _cluster_for_pcpu(system: HypervisorSystem, pcpu: int) -> str | None:
     return None
 
 
-def _apply_vcpu_fixes(system: HypervisorSystem, applied: list[str]) -> None:
+def _assign_vcpu(system: HypervisorSystem, vm: VM, vcpu: VCPU, target: int, reason: str, applied: list[str]) -> None:
+    cluster = _cluster_for_pcpu(system, target)
+    if cluster:
+        vcpu.clusters = [cluster]
+        vcpu.runmask = None
+        applied.append(f"{reason} -> {cluster} (pCPU {target}).")
+    else:
+        vcpu.clusters = []
+        vcpu.runmask = [target]
+        applied.append(f"{reason} -> runmask pCPU {target}.")
+
+
+def _apply_vcpu_fixes_safety(system: HypervisorSystem, applied: list[str]) -> None:
+    safety_vcpus = [
+        (vm, vcpu)
+        for vm in system.vms
+        for vcpu in vm.vcpus
+        if system.host.criticality.get(vm.name) == "safety"
+    ]
+    reserved: set[int] = set()
+    for _, vcpu in safety_vcpus:
+        reserved.update(vcpu.pcpus(system.host))
+
+    used = set(reserved)
+    free = [pcpu for pcpu in range(system.host.pcpus) if pcpu not in used]
+
+    for vm in system.vms:
+        if system.host.criticality.get(vm.name) == "safety":
+            continue
+        for vcpu in vm.vcpus:
+            affinity = vcpu.pcpus(system.host)
+            if not affinity:
+                continue
+            if affinity & used:
+                if not free:
+                    applied.append(
+                        f"Could not move {vm.name}/{vcpu.label()} off affinity "
+                        f"{sorted(affinity)}: no free pCPU."
+                    )
+                    continue
+                target = free.pop(0)
+                used.add(target)
+                _assign_vcpu(
+                    system,
+                    vm,
+                    vcpu,
+                    target,
+                    f"Moved {vm.name}/{vcpu.label()} from affinity {sorted(affinity)} to pCPU {target}",
+                    applied,
+                )
+            else:
+                used.update(affinity)
+
+
+def _apply_vcpu_fixes_priority(system: HypervisorSystem, applied: list[str]) -> None:
     entries: dict[int, list[tuple[VM, VCPU]]] = defaultdict(list)
     used: set[int] = set()
 
@@ -79,6 +133,13 @@ def _apply_vcpu_fixes(system: HypervisorSystem, applied: list[str]) -> None:
                 applied.append(
                     f"Moved {vm.name}/{vcpu.label()} from pCPU {pcpu} to runmask {target}."
                 )
+
+
+def _apply_vcpu_fixes(system: HypervisorSystem, applied: list[str]) -> None:
+    if any(value == "safety" for value in system.host.criticality.values()):
+        _apply_vcpu_fixes_safety(system, applied)
+    else:
+        _apply_vcpu_fixes_priority(system, applied)
 
 
 def _device_claims(system: HypervisorSystem) -> dict[str, list[tuple[VM, object]]]:

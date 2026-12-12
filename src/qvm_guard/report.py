@@ -384,7 +384,7 @@ def _render_simulation(system: HypervisorSystem, simulation: SimulationResult | 
             "to see a deadline simulation. The demo includes one.</div>"
         )
 
-    modeled = len(simulation.workloads) - len(simulation.unmodeled)
+    modeled = len(simulation.tasks)
     missed = simulation.total_missed
     missed_tasks = simulation.missed_tasks
     horizon_ms = simulation.horizon_us / 1000
@@ -402,7 +402,7 @@ def _render_simulation(system: HypervisorSystem, simulation: SimulationResult | 
         callout = (
             f'<div class="callout bad"><b>{missed} deadline miss(es)</b> across '
             f"{len(missed_tasks)} task(s) in {horizon_ms:.0f} ms: {_e(names)}. "
-            "The lowest-priority vCPU on an overcommitted pCPU may never finish a period.</div>"
+            "The lowest-priority vCPU may never finish a period.</div>"
         )
     else:
         callout = (
@@ -414,7 +414,9 @@ def _render_simulation(system: HypervisorSystem, simulation: SimulationResult | 
     gantt_rows: list[str] = []
     for pcpu in active:
         missed_here = sum(
-            1 for task in simulation.tasks if task.pcpu == pcpu.pcpu and task.missed
+            1
+            for task in simulation.tasks
+            if task.missed and pcpu.pcpu in task.affinity
         )
         badge = (
             f'<span class="badge critical">{missed_here} miss</span>'
@@ -479,12 +481,13 @@ def _render_simulation(system: HypervisorSystem, simulation: SimulationResult | 
 
     rows: list[str] = []
     for task in simulation.tasks:
-        pcpu_text = f"pCPU {task.pcpu}" if task.pcpu is not None else "not modeled"
-        utilization = (
-            f"{task.runtime_us / simulation.horizon_us * 100:.1f}%"
-            if task.pcpu is not None
-            else "—"
-        )
+        if task.pcpu is not None:
+            pcpu_text = f"pCPU {task.pcpu}"
+        elif set(task.affinity) == set(range(system.host.pcpus)):
+            pcpu_text = "floating"
+        else:
+            pcpu_text = "affinity " + ",".join(str(pcpu) for pcpu in task.affinity)
+        utilization = f"{task.runtime_us / simulation.horizon_us * 100:.1f}%"
         row_class = ' class="miss-row"' if task.missed else ""
         rows.append(
             f"""
@@ -495,9 +498,9 @@ def _render_simulation(system: HypervisorSystem, simulation: SimulationResult | 
               <td>{task.priority}</td>
               <td>{task.period_us} us</td>
               <td>{task.exec_us} us</td>
-              <td>{task.jobs if task.pcpu is not None else '—'}</td>
-              <td>{task.completed if task.pcpu is not None else '—'}</td>
-              <td>{task.missed if task.pcpu is not None else '—'}</td>
+              <td>{task.jobs}</td>
+              <td>{task.completed}</td>
+              <td>{task.missed}</td>
               <td>{utilization}</td>
               <td>{task.max_response_us} us</td>
             </tr>
@@ -519,12 +522,11 @@ def _render_simulation(system: HypervisorSystem, simulation: SimulationResult | 
         else '<div class="empty">No workloads matched the configured vCPUs.</div>'
     )
 
-    unmodeled_note = ""
-    if simulation.unmodeled:
-        labels = ", ".join(workload.label() for workload in simulation.unmodeled)
-        unmodeled_note = (
-            f'<div class="sim-note">Not modeled (floating or multi-pCPU vCPUs): '
-            f"{_e(labels)}. Pin each to one pCPU to include it.</div>"
+    affinity_note = ""
+    if any(len(task.affinity) > 1 for task in simulation.tasks):
+        affinity_note = (
+            '<div class="sim-note">Multi-pCPU affinity vCPUs are simulated with migration; '
+            "the Gantt shows where each vCPU actually ran.</div>"
         )
 
     return f"""
@@ -534,11 +536,11 @@ def _render_simulation(system: HypervisorSystem, simulation: SimulationResult | 
     {legend}
     {table}
     <div class="sim-note">
-      Approximate fixed-priority preemptive vCPU-only model; same-priority jobs are FIFO.
-      It does not model interrupts, host threads, cache effects, or the guest scheduler.
-      Use it to compare placements, not as a QNX timing guarantee.
+      Global fixed-priority preemptive vCPU model with affinity; same-priority jobs are FIFO.
+      It does not model interrupts, host threads, cache effects, context-switch cost, or the
+      guest scheduler. Use it to compare placements, not as a QNX timing guarantee.
     </div>
-    {unmodeled_note}
+    {affinity_note}
     """
 
 

@@ -69,7 +69,7 @@ The following optional evidence requires a QNX Hypervisor host:
 
 ## Scheduling what-if model
 
-The simulator is a design-time model, not a QNX timing claim. It uses the vCPU priority and pCPU placement from the configuration plus a periodic workload per vCPU (period, execution time, deadline). On each pCPU it runs a fixed-priority preemptive schedule: the highest-priority ready vCPU executes; jobs that pass their deadline are counted as misses.
+The simulator is a design-time model, not a QNX timing claim. It uses the vCPU priority and affinity set from the configuration plus a periodic workload per vCPU (period, execution time, deadline). It assigns ready vCPUs to pCPUs globally: highest priority first, one vCPU per pCPU per tick, respecting each vCPU's affinity set. A vCPU stays on its previous pCPU when possible and may migrate within its affinity otherwise; jobs that pass their deadline are counted as misses.
 
 This is the direct consequence of QNX's warning that multiple vCPUs on one pCPU can cause timeouts, delays, and spin loops, and that different priorities can starve a vCPU. The model uses fixed-priority preemption with FIFO within equal priority; it deliberately excludes interrupts, host threads, cache effects, and the guest scheduler. The report states those limits so the Gantt is read as a placement comparison, not a certificate.
 
@@ -106,11 +106,17 @@ This is the system-level gap QVM Guard fills. The optional `qnx/validate-with-qv
 
 ## Verification
 
-- 44 unit tests, including a 1-to-1 failing/passing fixture matrix for all 27 rules.
+- 47 unit tests, including a 1-to-1 failing/passing fixture matrix for all 27 rules and affinity/migration scenarios.
 - QNX's documented VM configuration example is parsed with zero critical/error/warning findings.
 - Fuzzing: 1,000,000 parser inputs and 10,000 model inputs, 0 crashes (fixed seed).
 - SARIF 2.1.0 output for GitHub Code Scanning / GitLab CI.
 - The scheduling what-if is covered by tests: broken placement 10/10 misses, fixed placement 0.
+
+## Multi-pCPU affinity and migration
+
+QNX vCPUs can be pinned to a cluster/runmask or allowed to float across a set of pCPUs. `examples/affinity-starvation/` models the dangerous case: the safety VM's vCPU is pinned to pCPU 0, while two best-effort infotainment vCPUs have affinity `{0,1}` and higher priorities. The global scheduler runs the infotainment vCPUs on pCPU 0 and 1; pCPU 3 sits idle; the safety vCPU misses 10/10 deadlines. The fix pins the infotainment vCPUs to pCPU 1 and 3 and keeps the safety VM on pCPU 0.
+
+This is the hypervisor placement layer above thread-level scheduling. Scheduloscope's v1 explicitly does not model SMP/affinity; QVM Guard does.
 
 ## Compatibility fixture
 

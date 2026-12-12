@@ -1,0 +1,12 @@
+# Instrument cluster VM: one vCPU pinned to pCPU 2.
+system cluster-vm
+
+ram 0x80000000,1G
+load /vm/images/cluster.ifs
+
+cpu cluster _cpu-2 sched 8
+
+vdev ioapic
+    loc 0xf8000000
+    intr apic
+    name cluster-ioapic

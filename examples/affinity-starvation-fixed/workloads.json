@@ -1,0 +1,26 @@
+{
+  "horizon_us": 10000,
+  "defaults": {
+    "period_us": 1000,
+    "exec_us": 100,
+    "deadline_us": 1000
+  },
+  "vms": {
+    "safety-vm": {
+      "vcpus": {
+        "0": {"exec_us": 300}
+      }
+    },
+    "infotainment-vm": {
+      "vcpus": {
+        "0": {"exec_us": 800},
+        "1": {"exec_us": 800}
+      }
+    },
+    "cluster-vm": {
+      "vcpus": {
+        "0": {"exec_us": 200}
+      }
+    }
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "host": "affinity-x86_64",
+  "arch": "x86_64",
+  "criticality": {
+    "safety-vm": "safety",
+    "infotainment-vm": "best-effort",
+    "cluster-vm": "safety"
+  },
+  "pcpus": 4,
+  "memory_bytes": 8589934592,
+  "clusters": {
+    "_cpu-0": [0],
+    "_cpu-1": [1],
+    "_cpu-2": [2],
+    "_cpu-3": [3],
+    "_cpu-0-1": [0, 1]
+  },
+  "devices": {
+    "/dev/qvmdisk0": {
+      "type": "block",
+      "description": "infotainment disk"
+    },
+    "/dev/qvmdisk1": {
+      "type": "block",
+      "description": "free disk"
+    }
+  }
+}

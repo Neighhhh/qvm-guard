@@ -18,7 +18,7 @@ class Workload:
     exec_us: int
     deadline_us: int
     priority: int
-    pcpu: int | None
+    affinity: list[int]
     policy: str | None = None
 
     def label(self) -> str:
@@ -34,6 +34,7 @@ class Job:
     remaining: int
     completed_at: int | None = None
     missed: bool = False
+    last_pcpu: int | None = None
 
 
 @dataclass
@@ -59,6 +60,7 @@ class TaskStats:
     vm: str
     vcpu: int
     pcpu: int | None
+    affinity: list[int]
     priority: int
     period_us: int
     exec_us: int
@@ -74,6 +76,7 @@ class TaskStats:
             "vm": self.vm,
             "vcpu": self.vcpu,
             "pcpu": self.pcpu,
+            "affinity": self.affinity,
             "priority": self.priority,
             "period_us": self.period_us,
             "exec_us": self.exec_us,
@@ -106,7 +109,7 @@ class SimulationResult:
     workloads: list[Workload]
     tasks: list[TaskStats]
     pcpus: list[PcpuStats]
-    unmodeled: list[Workload]
+    unmodeled: list[Workload] = field(default_factory=list)
 
     @property
     def total_missed(self) -> int:
@@ -121,20 +124,10 @@ class SimulationResult:
             "horizon_us": self.horizon_us,
             "tasks": [task.to_dict() for task in self.tasks],
             "pcpus": [pcpu.to_dict() for pcpu in self.pcpus],
-            "unmodeled": [
-                {
-                    "vm": workload.vm,
-                    "vcpu": workload.vcpu,
-                    "priority": workload.priority,
-                    "period_us": workload.period_us,
-                    "exec_us": workload.exec_us,
-                    "deadline_us": workload.deadline_us,
-                }
-                for workload in self.unmodeled
-            ],
+            "unmodeled": [],
             "summary": {
-                "modeled": len(self.tasks) - len(self.unmodeled),
-                "unmodeled": len(self.unmodeled),
+                "modeled": len(self.tasks),
+                "unmodeled": 0,
                 "missed": self.total_missed,
                 "missed_tasks": len(self.missed_tasks),
             },
@@ -165,7 +158,6 @@ def load_workloads(path: Path, system: HypervisorSystem) -> tuple[list[Workload]
         for vcpu in vm.vcpus:
             entry = _lookup(vms, vm.name, vcpu.index)
             merged = {**defaults, **entry}
-
             if not merged:
                 continue
 
@@ -179,8 +171,10 @@ def load_workloads(path: Path, system: HypervisorSystem) -> tuple[list[Workload]
             if deadline_us <= 0:
                 raise ValueError(f"{path}: {vm.name}/vCPU{vcpu.index} has a non-positive deadline_us")
 
-            pcpus = vcpu.pcpus(system.host)
-            pcpu = next(iter(pcpus)) if len(pcpus) == 1 else None
+            affinity = sorted(vcpu.pcpus(system.host))
+            if not affinity:
+                # An undefined cluster is a lint error; keep the simulation useful.
+                affinity = list(range(system.host.pcpus))
 
             workloads.append(
                 Workload(
@@ -190,7 +184,7 @@ def load_workloads(path: Path, system: HypervisorSystem) -> tuple[list[Workload]
                     exec_us=exec_us,
                     deadline_us=deadline_us,
                     priority=vcpu.priority if vcpu.priority is not None else DEFAULT_PRIORITY,
-                    pcpu=pcpu,
+                    affinity=affinity,
                     policy=vcpu.policy,
                 )
             )
@@ -203,7 +197,22 @@ def load_workloads(path: Path, system: HypervisorSystem) -> tuple[list[Workload]
     return workloads, horizon_us
 
 
-def _simulate_pcpu(pcpu: int, workloads: list[Workload], horizon_us: int) -> tuple[list[Segment], list[TaskStats]]:
+def _append_segment(segments: list[Segment], pcpu: int, time: int, workload: Workload) -> None:
+    if (
+        segments
+        and segments[-1].pcpu == pcpu
+        and segments[-1].vm == workload.vm
+        and segments[-1].vcpu == workload.vcpu
+        and segments[-1].end == time
+    ):
+        segments[-1].end = time + 1
+    else:
+        segments.append(
+            Segment(pcpu=pcpu, start=time, end=time + 1, vm=workload.vm, vcpu=workload.vcpu)
+        )
+
+
+def simulate(system: HypervisorSystem, workloads: list[Workload], horizon_us: int) -> SimulationResult:
     jobs: list[Job] = []
     job_id = 0
     for workload in workloads:
@@ -234,27 +243,19 @@ def _simulate_pcpu(pcpu: int, workloads: list[Workload], horizon_us: int) -> tup
             for job in jobs
             if job.release <= time and job.remaining > 0 and job.completed_at is None
         ]
+        ready.sort(key=lambda item: (-item.workload.priority, item.release, item.job_id))
 
-        if ready:
-            job = max(ready, key=lambda item: (item.workload.priority, -item.release, item.job_id))
-            if (
-                segments
-                and segments[-1].vm == job.workload.vm
-                and segments[-1].vcpu == job.workload.vcpu
-                and segments[-1].end == time
-            ):
-                segments[-1].end = time + 1
-            else:
-                segments.append(
-                    Segment(
-                        pcpu=pcpu,
-                        start=time,
-                        end=time + 1,
-                        vm=job.workload.vm,
-                        vcpu=job.workload.vcpu,
-                    )
-                )
+        free_pcpus = set(range(system.host.pcpus))
+        for job in ready:
+            allowed = [pcpu for pcpu in job.workload.affinity if pcpu in free_pcpus]
+            if not allowed:
+                continue
+            pcpu = job.last_pcpu if job.last_pcpu in allowed else min(allowed)
+            free_pcpus.remove(pcpu)
+
+            _append_segment(segments, pcpu, time, job.workload)
             job.remaining -= 1
+            job.last_pcpu = pcpu
             if job.remaining == 0:
                 job.completed_at = time + 1
 
@@ -264,7 +265,7 @@ def _simulate_pcpu(pcpu: int, workloads: list[Workload], horizon_us: int) -> tup
         if job.remaining > 0 and job.deadline <= horizon_us:
             job.missed = True
 
-    stats: list[TaskStats] = []
+    tasks: list[TaskStats] = []
     for workload in workloads:
         task_jobs = [job for job in jobs if job.workload is workload]
         runtime = sum(
@@ -280,11 +281,12 @@ def _simulate_pcpu(pcpu: int, workloads: list[Workload], horizon_us: int) -> tup
             elif job.missed and job.deadline <= horizon_us:
                 max_response = max(max_response, job.deadline - job.release)
 
-        stats.append(
+        tasks.append(
             TaskStats(
                 vm=workload.vm,
                 vcpu=workload.vcpu,
-                pcpu=pcpu,
+                pcpu=workload.affinity[0] if len(workload.affinity) == 1 else None,
+                affinity=workload.affinity,
                 priority=workload.priority,
                 period_us=workload.period_us,
                 exec_us=workload.exec_us,
@@ -297,66 +299,31 @@ def _simulate_pcpu(pcpu: int, workloads: list[Workload], horizon_us: int) -> tup
             )
         )
 
-    return segments, stats
-
-
-def simulate(system: HypervisorSystem, workloads: list[Workload], horizon_us: int) -> SimulationResult:
-    modeled = [workload for workload in workloads if workload.pcpu is not None]
-    unmodeled = [workload for workload in workloads if workload.pcpu is None]
-
-    by_pcpu: dict[int, list[Workload]] = {}
-    for workload in modeled:
-        by_pcpu.setdefault(workload.pcpu, []).append(workload)  # type: ignore[index]
+    tasks.sort(key=lambda task: (task.vm, task.vcpu))
 
     pcpus: list[PcpuStats] = []
-    tasks: list[TaskStats] = []
-
     for pcpu in range(system.host.pcpus):
-        pcpu_workloads = by_pcpu.get(pcpu, [])
-        segments, pcpu_tasks = _simulate_pcpu(pcpu, pcpu_workloads, horizon_us)
-        utilization = sum(segment.end - segment.start for segment in segments) / horizon_us if horizon_us else 0.0
-        pcpus.append(PcpuStats(pcpu=pcpu, utilization=utilization, segments=segments))
-        tasks.extend(pcpu_tasks)
-
-    for workload in unmodeled:
-        tasks.append(
-            TaskStats(
-                vm=workload.vm,
-                vcpu=workload.vcpu,
-                pcpu=None,
-                priority=workload.priority,
-                period_us=workload.period_us,
-                exec_us=workload.exec_us,
-                deadline_us=workload.deadline_us,
-                jobs=0,
-                completed=0,
-                missed=0,
-                runtime_us=0,
-                max_response_us=0,
-            )
+        pcpu_segments = [segment for segment in segments if segment.pcpu == pcpu]
+        utilization = (
+            sum(segment.end - segment.start for segment in pcpu_segments) / horizon_us
+            if horizon_us
+            else 0.0
         )
+        pcpus.append(PcpuStats(pcpu=pcpu, utilization=utilization, segments=pcpu_segments))
 
-    tasks.sort(key=lambda task: (task.vm, task.vcpu))
     return SimulationResult(
         horizon_us=horizon_us,
         workloads=workloads,
         tasks=tasks,
         pcpus=pcpus,
-        unmodeled=unmodeled,
+        unmodeled=[],
     )
 
 
 def render_text(result: SimulationResult) -> str:
     lines = [
-        f"Scheduling what-if ({result.horizon_us / 1000:.1f} ms, fixed-priority vCPU model)",
+        f"Scheduling what-if ({result.horizon_us / 1000:.1f} ms, global fixed-priority vCPU model)",
     ]
-
-    if result.unmodeled:
-        labels = ", ".join(workload.label() for workload in result.unmodeled)
-        lines.append(
-            f"  Not modeled (floating or multi-pCPU vCPUs): {labels}. "
-            "Pin them to one pCPU for a deadline simulation."
-        )
 
     active = [pcpu for pcpu in result.pcpus if pcpu.segments]
     for pcpu in active:
@@ -370,8 +337,13 @@ def render_text(result: SimulationResult) -> str:
         lines.append("")
         lines.append("  Deadline misses:")
         for task in result.missed_tasks:
+            affinity = (
+                f"pCPU {task.pcpu}"
+                if task.pcpu is not None
+                else "affinity " + ",".join(str(pcpu) for pcpu in task.affinity)
+            )
             lines.append(
-                f"    {task.vm}/vCPU{task.vcpu}  prio {task.priority}  "
+                f"    {task.vm}/vCPU{task.vcpu}  prio {task.priority}  {affinity}  "
                 f"{task.exec_us}/{task.period_us}us  "
                 f"{task.missed}/{task.jobs} job(s) missed"
             )
@@ -380,7 +352,8 @@ def render_text(result: SimulationResult) -> str:
 
     lines.append("")
     lines.append(
-        "  Model: per-pCPU fixed-priority preemptive vCPU scheduling; same-priority FIFO; "
-        "no interrupts, host threads, cache effects, or guest scheduler."
+        "  Model: global fixed-priority preemptive vCPU scheduling with affinity; "
+        "same-priority FIFO; no interrupts, host threads, cache effects, context-switch cost, "
+        "or guest scheduler."
     )
     return "\n".join(lines)
