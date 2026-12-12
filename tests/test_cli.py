@@ -129,6 +129,18 @@ class CliTests(unittest.TestCase):
             self.assertIn("deadline miss", html)
             self.assertIn("safety-vm/vCPU0", html)
 
+    def test_demo_affinity_scenario(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            out = Path(temporary) / "demo"
+            with contextlib.redirect_stdout(io.StringIO()):
+                code = main(["demo", "--scenario", "affinity", "--out", str(out)])
+
+            self.assertEqual(code, 0)
+            report = (out / "report.html").read_text(encoding="utf-8")
+            self.assertIn("affinity 0,1", report)
+            self.assertIn("safety-vm/vCPU0", report)
+            self.assertTrue((out / "fixed" / "diff.patch").exists())
+
     def test_report_writes_html(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             report = Path(temporary) / "report.html"

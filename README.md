@@ -88,6 +88,7 @@ Scheduloscope is a strong thread-level QNX scheduling analyzer, but its v1 READM
 `examples/affinity-starvation/` is a four-pCPU host where two best-effort infotainment vCPUs have affinity `{0,1}` and the safety vCPU is pinned to pCPU 0. The infotainment vCPUs occupy pCPU 0 and 1; pCPU 3 sits idle; the safety vCPU misses **10/10** deadlines. That is a platform placement bug, not a guest task-set bug.
 
 ```bash
+qvm-guard demo --scenario affinity
 qvm-guard simulate examples/affinity-starvation \
   --host examples/affinity-starvation/host.json \
   --workloads examples/affinity-starvation/workloads.json
@@ -241,7 +242,7 @@ python3 -m unittest discover -s tests -v
 make fuzz
 ```
 
-- **47 tests** cover the parser, rules, scheduling simulation, affinity/migration, MMIO overlap, CLI, fixer, host manifest, fixed reference config, QNX's documented configuration example, and the `qvm dryrun` contrast.
+- **48 tests** cover the parser, rules, scheduling simulation, affinity/migration, MMIO overlap, CLI, fixer, host manifest, fixed reference config, QNX's documented configuration example, and the `qvm dryrun` contrast.
 - **1-to-1 rule matrix:** every rule (`QVM001` … `QVM027`) has a minimal failing fixture and a minimal passing fixture in `tests/test_rule_matrix.py`.
 - **Fuzzing:** `scripts/fuzz.py` ran **1,000,000** parser inputs and **10,000** model inputs with **0 crashes** (fixed seed, 81.9 s).
 - **SARIF:** `qvm-guard lint --format sarif` emits SARIF 2.1.0 with file/line locations for GitHub Code Scanning or GitLab CI annotations.

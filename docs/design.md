@@ -168,6 +168,7 @@ qvm-guard simulate ... --workloads workloads.json [--format json]
 qvm-guard fix ... --out fixed/
 qvm-guard host --out host.json
 qvm-guard demo
+qvm-guard demo --scenario affinity
 ```
 
 Exit codes: `0` clean/info, `1` warnings, `2` errors/critical.

@@ -25,7 +25,7 @@ Scheduloscope's own README lists its v1 limitation: **single core; SMP schedulin
 | Runtime measurement harness | Yes, built and run on QNX | Optional `qvm dryrun` helper; no harness |
 | Actionable fix + diff | No | Yes, with safety criticality |
 | SARIF / code scanning | Not advertised | Yes |
-| Tests | 106 | 47 |
+| Tests | 106 | 48 |
 
 ## The gap in practice
 
@@ -57,7 +57,7 @@ Be clear about this in the submission:
 
 - Deeper QNX thread semantics: mutex protocols, priority inheritance, message-driven inheritance, sporadic budgets, interrupt threads, response-time analysis.
 - A generated C harness that was built with `qcc` and executed on QNX 8.0 in QEMU. That is the strongest runtime evidence in the field.
-- More tests (106 vs 47) and a mature report.
+- More tests (106 vs 48) and a mature report.
 
 ## How to use both
 

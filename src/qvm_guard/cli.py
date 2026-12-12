@@ -116,16 +116,17 @@ def _cmd_fix(args) -> int:
     return exit_code(result.remaining)
 
 
-def _find_examples() -> Path:
+def _find_examples(scenario: str = "mixed") -> Path:
+    name = "affinity-starvation" if scenario == "affinity" else "mixed-criticality"
     candidates = [
-        Path("examples") / "mixed-criticality",
-        Path.cwd() / "examples" / "mixed-criticality",
-        Path(__file__).resolve().parents[2] / "examples" / "mixed-criticality",
+        Path("examples") / name,
+        Path.cwd() / "examples" / name,
+        Path(__file__).resolve().parents[2] / "examples" / name,
     ]
     for candidate in candidates:
         if candidate.is_dir():
             return candidate
-    raise FileNotFoundError("examples/mixed-criticality not found; run from the repo root")
+    raise FileNotFoundError(f"examples/{name} not found; run from the repo root")
 
 
 def _cmd_host(args) -> int:
@@ -137,7 +138,7 @@ def _cmd_host(args) -> int:
 
 
 def _cmd_demo(args) -> int:
-    examples = _find_examples()
+    examples = _find_examples(getattr(args, "scenario", "mixed"))
     host_path = examples / "host.json"
     files = sorted(examples.glob("*.qvmconf"))
     host = load_host(host_path)
@@ -224,7 +225,13 @@ def build_parser() -> argparse.ArgumentParser:
     host_parser.add_argument("--out", default="host.json", help="output JSON path")
     host_parser.set_defaults(func=_cmd_host)
 
-    demo_parser = subparsers.add_parser("demo", help="run the mixed-criticality demo")
+    demo_parser = subparsers.add_parser("demo", help="run a mixed-criticality demo")
+    demo_parser.add_argument(
+        "--scenario",
+        choices=("mixed", "affinity"),
+        default="mixed",
+        help="mixed = pinned priority conflict; affinity = multi-pCPU migration conflict",
+    )
     demo_parser.add_argument("--out", default="qvm-guard-demo", help="output directory")
     demo_parser.set_defaults(func=_cmd_demo)
 
