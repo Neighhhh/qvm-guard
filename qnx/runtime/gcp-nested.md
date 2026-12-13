@@ -37,14 +37,11 @@ captured.
 ```bash
 gcloud compute ssh qvm-guard-kvm --zone=us-central1-a
 
-grep -m1 -oE 'vmx|svm' /proc/cpuinfo
-ls -l /dev/kvm
-qemu-system-x86_64 -accel help
+/path/to/qvm-guard/qnx/runtime/check-nested-host.sh
 ```
 
-The first command must print `vmx` or `svm`, `/dev/kvm` must exist, and the
-accelerator list must include `kvm`. If not, stop and delete the VM; the QNX
-hypervisor cannot run there.
+The script must print `PASS: nested KVM is available`. If not, stop and delete
+the VM; the QNX hypervisor cannot run there.
 
 Install QEMU and tools:
 
