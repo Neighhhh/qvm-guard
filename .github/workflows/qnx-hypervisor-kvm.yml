@@ -1,0 +1,90 @@
+name: qnx-hypervisor-kvm
+
+# Manual only: this boots the QNX Hypervisor host under nested KVM and captures
+# qvm-check. It uses a release asset named qnx-hv-host.tgz from this repository.
+on:
+  workflow_dispatch:
+    inputs:
+      host_tag:
+        description: "Release tag containing qnx-hv-host.tgz"
+        required: true
+        default: "qnx-host"
+
+permissions:
+  contents: read
+
+jobs:
+  qnx-hypervisor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Enable /dev/kvm
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Check nested virtualization
+        run: |
+          if ! grep -m1 -qwE 'vmx|svm' /proc/cpuinfo; then
+            echo "No vmx/svm flag exposed by the runner; QNX qvm cannot run here."
+            exit 1
+          fi
+          grep -m1 -owE 'vmx|svm' /proc/cpuinfo
+
+      - name: Install QEMU
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86
+          qemu-system-x86_64 -accel help
+
+      - name: Download QNX host image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p /tmp/qnx-hv
+          gh release download "${{ inputs.host_tag }}" \
+            --pattern qnx-hv-host.tgz \
+            --dir /tmp/qnx-hv
+          tar -xzf /tmp/qnx-hv/qnx-hv-host.tgz -C /tmp/qnx-hv
+          find /tmp/qnx-hv -maxdepth 3 -type f | head -30
+
+      - name: Boot QNX Hypervisor host
+        run: |
+          cd /tmp/qnx-hv/host
+          qemu-system-x86_64 \
+            -enable-kvm -cpu host -smp 4 -m 4G \
+            -drive file=output/disk-qemu.vmdk,if=ide,id=drv0 \
+            -nographic \
+            -kernel output/ifs.bin \
+            -serial file:qnx-host.out \
+            -object rng-random,filename=/dev/urandom,id=rng0 \
+            -device virtio-rng-pci,rng=rng0 -vga none &
+          qemu_pid=$!
+          found=0
+          for _ in $(seq 1 36); do
+            if grep -q "QVM CHECK END" qnx-host.out 2>/dev/null; then
+              found=1
+              break
+            fi
+            sleep 5
+          done
+          kill "$qemu_pid" 2>/dev/null || true
+          wait "$qemu_pid" 2>/dev/null || true
+          cat qnx-host.out
+          if [ "$found" -ne 1 ]; then
+            echo "QVM CHECK block not found" >&2
+            exit 1
+          fi
+
+      - name: Upload transcript
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qnx-hypervisor-transcript
+          path: /tmp/qnx-hv/host/qnx-host.out
