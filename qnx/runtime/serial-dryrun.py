@@ -59,8 +59,11 @@ def main() -> int:
 
     try:
         child.expect("QNX DRYRUN END", timeout=args.timeout)
-        time.sleep(1)
+        child.expect("Startup complete", timeout=60)
+        time.sleep(3)
+        child.sendline("")
         child.sendline("cd /tmp/qvm-guard-dryrun")
+        time.sleep(1)
         child.sendline("ls -l")
         for name in ("safety", "infotainment", "cluster"):
             child.sendline(f"qvm @{name}.dryrun.qvmconf")
