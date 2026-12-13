@@ -6,6 +6,8 @@ QVM Guard catches the resource conflicts and vCPU placement bugs that turn a mix
 
 **Try it live:** [Interactive scheduling sandbox](https://neighhhh.github.io/qvm-guard/) — change priorities and affinity in the browser, zero install.
 
+[![Interactive QVM Guard demo](docs/interactive.png)](https://neighhhh.github.io/qvm-guard/)
+
 ![QVM Guard HTML report](docs/report.png)
 
 ## Why this exists
