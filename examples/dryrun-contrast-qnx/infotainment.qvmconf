@@ -1,0 +1,25 @@
+# QNX runtime copy of ../dryrun-contrast/infotainment.qvmconf
+# Adapted for the QNX 8.0 QEMU host: low guest RAM, controller-qualified
+# pass interrupt, and host image/disk paths. The cross-VM conflicts are unchanged.
+# Infotainment VM: individually valid.
+system infotainment-vm
+
+ram 0xa0000
+rom 0xc0000,0x40000
+ram 512M
+
+load /data/hypervisor/guest/ifs.bin
+
+cpu cluster _cpu-0 sched 12
+
+vdev ioapic
+    intr apic
+    name infotainment-ioapic
+vdev virtio-blk
+    hostdev /dev/qvmdisk0
+    name infotainment-disk
+
+# Per-VM valid; the same host resource as safety-vm.
+pass
+    loc mem:0xfe200000,0x200000,rn
+    intr infotainment-ioapic:58=57

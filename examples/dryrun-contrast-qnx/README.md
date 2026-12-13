@@ -1,0 +1,17 @@
+# QNX runtime copies
+
+These are the QNX-host runtime copies of `../dryrun-contrast/`. They differ only
+where the QNX 8.0 QEMU host required it:
+
+- low guest RAM (`0xa0000`/`0xc0000` layout) instead of the synthetic
+  0x80000000 layouts;
+- `pass intr` uses the controller-qualified form
+  (`safety-ioapic:57=57`, `infotainment-ioapic:58=57`);
+- `load` points at `/data/hypervisor/guest/ifs.bin`;
+- `hostdev` points at `/dev/qvmdisk0`.
+
+The cross-VM conflicts are unchanged. Each file lints clean on its own; together
+they produce QVM004, QVM009 (host range and host vector), QVM028, and QVM003.
+
+QNX evidence: `qnx/runtime/qnx-hypervisor-dryrun-3-vms.log` from
+`.github/workflows/qnx-hypervisor-kvm.yml`.

@@ -1,0 +1,22 @@
+{
+  "host": "dryrun-contrast-qnx-x86_64",
+  "arch": "x86_64",
+  "criticality": {
+    "safety-vm": "safety",
+    "infotainment-vm": "best-effort",
+    "cluster-vm": "safety"
+  },
+  "pcpus": 2,
+  "memory_bytes": 8589934592,
+  "reserve_bytes": 1073741824,
+  "clusters": {
+    "_cpu-0": [0],
+    "_cpu-1": [1]
+  },
+  "devices": {
+    "/dev/qvmdisk0": {
+      "type": "block",
+      "description": "QNX guest disk image"
+    }
+  }
+}

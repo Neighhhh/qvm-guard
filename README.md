@@ -150,7 +150,7 @@ python3 -m unittest discover -s tests -v
 make fuzz
 ```
 
-- **71 tests** cover the parser, pass-through model, 28-rule matrix, scheduling, affinity/migration, fixer, CLI, host manifest, QNX's documented example, and the dryrun contrast.
+- **73 tests** cover the parser, pass-through model, 28-rule matrix, scheduling, affinity/migration, fixer, CLI, host manifest, QNX's documented example, and the dryrun contrast.
 - **Every rule** QVM001–QVM028 has a minimal failing and passing fixture in `tests/test_rule_matrix.py`.
 - **Fuzzing:** fixed-seed runs over 1,000,000 parser inputs and 10,000 model inputs with 0 crashes.
 - **SARIF 2.1.0** output works with GitHub Code Scanning and other SARIF consumers.
@@ -163,7 +163,7 @@ QVM Guard is a host-side analyzer. The static lint, report, fixer, and scheduler
 
 **Tier 1 QNX evidence is captured:** QNX SDP 8.0 built a QNX 8.0 target image, and that image booted under QEMU TCG on 2026-12-13. The target ran `uname`, `pidin info`, and `pidin ar`; the console transcript is [`qnx/runtime/qnx-tier1-console.log`](qnx/runtime/qnx-tier1-console.log).
 
-The QNX Hypervisor host was also booted on a free GitHub Actions nested-KVM runner. **`qvm-check` passed**, and three **QNX-runtime-adapted copies** of the dryrun-contrast VMs passed `qvm dryrun`:
+The QNX Hypervisor host was also booted on a free GitHub Actions nested-KVM runner. **`qvm-check` passed**, and three **QNX-runtime copies** in [`examples/dryrun-contrast-qnx/`](examples/dryrun-contrast-qnx/) passed `qvm dryrun`:
 
 ```
 qvm-check exit: 0

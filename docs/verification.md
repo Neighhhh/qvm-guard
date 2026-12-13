@@ -53,7 +53,7 @@ python3 -m unittest discover -s tests -q
 Observed:
 
 ```
-Ran 71 tests
+Ran 73 tests
 OK
 ```
 
@@ -262,8 +262,8 @@ Transcript: [`qnx/runtime/qnx-hypervisor-dryrun-sample.log`](qnx/runtime/qnx-hyp
 
 ## Three runtime-adapted contrast VMs
 
-Three **QNX-runtime copies** of the contrast VMs passed `qvm dryrun` on the same
-host:
+Three **QNX-runtime copies** in `examples/dryrun-contrast-qnx/` passed
+`qvm dryrun` on the same host:
 
 ```
 == qvm dryrun: safety

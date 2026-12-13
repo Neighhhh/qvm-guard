@@ -47,7 +47,7 @@ It is complementary: use it before `qvm` and alongside trace analysis after boot
 
 ## How is it tested?
 
-- 71 unit tests, including a 1-to-1 failing/passing fixture matrix for all 28 rules and affinity/migration scenarios.
+- 73 unit tests, including a 1-to-1 failing/passing fixture matrix for all 28 rules and affinity/migration scenarios.
 - QNX's own documented `.qvmconf` example is a compatibility fixture.
 - `scripts/fuzz.py` ran 1,000,000 parser inputs and 10,000 model inputs with 0 crashes.
 - `qvm-guard lint --format sarif` emits SARIF 2.1.0 for GitHub Code Scanning and other SARIF consumers.
