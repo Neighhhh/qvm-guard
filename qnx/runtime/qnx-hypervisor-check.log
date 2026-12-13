@@ -1,0 +1,42 @@
+[?7h=== QVM CHECK START ===
+QNX noname 8.0.0 2026/10/30-09:10:05EDT x86pc x86_64
+SVM Features (CPUID 8000_000A.ECX):
++-----+-------+------------------------------------------+--------------+
+| Bit | Value | Description                              | Req/Perf/Ign |
++-----+-------+------------------------------------------+--------------+
+| 0   |   1   | Nested Paging                            | Required     |
+| 1   |   0   | LBR Virtualization                       | Ignored      |
+| 2   |   0   | SVM-Lock                                 | Ignored      |
+| 3   |   1   | NRIP Save                                | Perf. Boost  |
+| 4   |   1   | TSC Rate MSR                             | Ignored      |
+| 5   |   1   | VMCB Clean Bits                          | Perf. Boost  |
+| 6   |   1   | Flush by ASID                            | Required     |
+| 7   |   0   | Decode Assists                           | Perf. Boost  |
+| 8   |   0   | PMC Virtualization                       | Optional     |
+| 9   |   0   | Undefined (9)                            | Ignored      |
+| 10  |   1   | Pause Filter                             | Perf. Boost  |
+| 11  |   0   | Undefined (11)                           | Ignored      |
+| 12  |   1   | Pause Filter Threshold                   | Perf. Boost  |
+| 13  |   0   | AVIC                                     | Perf. Boost  |
+| 14  |   0   | Undefined (14)                           | Ignored      |
+| 15  |   1   | VMSAVE/VMLOAD Virtualization             | Ignored      |
+| 16  |   0   | GIF Virtualization                       | Ignored      |
+| 17  |   0   | Guest Mode Execution Trap                | Ignored      |
+| 18  |   0   | x2AVIC                                   | Optional     |
+| 19  |   0   | SVM Supervisor Shadow Stack Restrictions | Ignored      |
+| 20  |   0   | SPEC_CTRL Virtualization                 | Optional     |
+| 21  |   0   | Read-Only Guest Page Table               | Ignored      |
+| 22  |   0   | Undefined (22)                           | Ignored      |
+| 23  |   0   | Host MCE Override                        | Ignored      |
+| 24  |   0   | INVLPGB/TLBSYNC Intercept                | Ignored      |
+| 25  |   0   | NMI Virtualization                       | Ignored      |
+| 26  |   0   | IBS Virtualization                       | Ignored      |
+| 27  |   0   | Extended AVIC Access                     | Optional     |
+| 28  |   1   | Guest VMCB Address Check                 | Ignored      |
+| 29  |   0   | Bus Lock Threshold                       | Ignored      |
+| 30  |   0   | Idle HLT Intercept                       | Ignored      |
+| 31  |   0   | Undefined (31)                           | Ignored      |
++-----+-------+------------------------------------------+--------------+
+qvm-check exit: 0
+virtualization:enabled
+=== QVM CHECK END ===

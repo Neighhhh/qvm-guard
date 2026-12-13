@@ -159,7 +159,14 @@ QVM Guard is a host-side analyzer. The static lint, report, fixer, and scheduler
 
 **Tier 1 QNX evidence is captured:** QNX SDP 8.0 built a QNX 8.0 target image, and that image booted under QEMU TCG on 2026-12-13. The target ran `uname`, `pidin info`, and `pidin ar`; the console transcript is [`qnx/runtime/qnx-tier1-console.log`](qnx/runtime/qnx-tier1-console.log).
 
-That is a real QNX 8.0 target boot, but it is **not** a `qvm` or QNX Hypervisor run. No `qvm-check`/`qvm dryrun` transcript is claimed. Colab has no hardware virtualization, so Tier 2 still requires a KVM/nested host or a board; [`qnx/runtime/gcp-nested.md`](qnx/runtime/gcp-nested.md) documents that path.
+The QNX Hypervisor host was also booted on a free GitHub Actions nested-KVM runner, and **`qvm-check` passed**:
+
+```
+qvm-check exit: 0
+virtualization:enabled
+```
+
+The transcript is [`qnx/runtime/qnx-hypervisor-check.log`](qnx/runtime/qnx-hypervisor-check.log). No `qvm dryrun` pass is claimed yet; the per-VM dryrun is still being adapted. The GCP/board path remains documented in [`qnx/runtime/gcp-nested.md`](qnx/runtime/gcp-nested.md).
 
 - Category: **Developer Tooling & Host Tools**
 - Bonus target: **Best Codelab / Tutorial**

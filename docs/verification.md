@@ -222,13 +222,39 @@ Startup complete
 This proves a real QNX 8.0 target boot and target command execution. It does
 **not** prove `qvm-check` or `qvm dryrun`; Colab has no hardware virtualization.
 
-## Runtime evidence
+## QNX Hypervisor `qvm-check` (free GitHub Actions)
 
-No `qvm` transcript is claimed. The Tier 1 QNX 8.0 boot above is captured;
-`qnx/runtime/check-host.sh` describes the hardware-virtualization capabilities
-`qvm` needs, and `qnx/validate-with-qvm.sh` captures the real run on a supported
-host or board. Tier 2 is documented in `qnx/runtime/gcp-nested.md` but has not
-been executed.
+The GitHub Actions workflow [`.github/workflows/qnx-hypervisor-kvm.yml`](../.github/workflows/qnx-hypervisor-kvm.yml)
+booted the QNX Hypervisor host under nested KVM on a standard public-repo
+`ubuntu-latest` runner. The host image's startup probe captured:
+
+```
+=== QVM CHECK START ===
+QNX noname 8.0.0 2026/10/30-09:10:05EDT x86pc x86_64
+SVM Features (CPUID 8000_000A.ECX):
+...
+qvm-check exit: 0
+virtualization:enabled
+=== QVM CHECK END ===
+```
+
+Full transcript: [`qnx/runtime/qnx-hypervisor-check.log`](qnx/runtime/qnx-hypervisor-check.log).
+
+The runner pool is heterogeneous. A retry on a different runner failed
+`qvm-check` with `secondary procbased controls can not turn on 0x1`
+(`PROCBASED2_VIRTUALIZEAPIC`), so this is best-effort free infrastructure, not
+a guaranteed CI platform.
+
+## `qvm dryrun` status
+
+`qvm dryrun` on the three adapted contrast configs is **not claimed yet**. The
+host booted and `qvm-check` passed, but the dryrun loop returned
+`can not open ''`; that is an invocation/config issue still being debugged.
+No per-VM dryrun pass is claimed.
+
+For the stronger known-good path, `qnx/runtime/gcp-nested.md` documents a
+supported nested-KVM host or board. `qnx/validate-with-qvm.sh` captures the real
+run.
 
 ## Static report screenshots
 

@@ -7,6 +7,12 @@ GCP VM.
 
 Do not claim a `qvm` pass unless the transcript shows `qvm-check exit: 0`.
 
+Observed on 2026-12-13: one standard runner booted the QNX Hypervisor host and
+reported `qvm-check exit: 0` / `virtualization:enabled` (see
+`qnx-hypervisor-check.log`). A retry on a different runner failed with
+`PROCBASED2_VIRTUALIZEAPIC`, so the free runner pool is heterogeneous and
+best-effort. The `qvm dryrun` loop is not passing yet.
+
 ## 1. Publish the host image as a release asset
 
 From the machine that has `qnx-hv-host.tgz`:
