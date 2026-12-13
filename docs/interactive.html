@@ -1,0 +1,423 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QVM Guard — interactive scheduling what-if</title>
+<style>
+:root {
+  --bg:#0d1117; --panel:#161b22; --panel2:#1c2330; --border:#30363d;
+  --text:#c9d1d9; --muted:#8b949e; --critical:#f85149; --warning:#d29922;
+  --info:#58a6ff; --ok:#3fb950; --safety:#d29922; --infotainment:#3fb950;
+  --cluster:#58a6ff;
+}
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--text);
+  font:14px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif; }
+.wrap { max-width:1180px; margin:0 auto; padding:28px 20px 60px; }
+header { display:flex; justify-content:space-between; gap:20px; align-items:flex-start;
+  border-bottom:1px solid var(--border); padding-bottom:20px; margin-bottom:24px; }
+h1 { margin:0; font-size:26px; letter-spacing:-.02em; }
+h1 span { color:var(--info); }
+h2 { font-size:15px; margin:28px 0 10px; color:#e6edf3; }
+a { color:var(--info); }
+.muted { color:var(--muted); }
+.small { font-size:12px; }
+.mono { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }
+button, select { font:inherit; color:var(--text); background:var(--panel2);
+  border:1px solid var(--border); border-radius:7px; padding:5px 9px; }
+button { cursor:pointer; }
+button:hover { border-color:#58a6ff; }
+button.primary { background:rgba(88,166,255,.15); border-color:rgba(88,166,255,.5); }
+button.selected { border-color:var(--info); box-shadow:0 0 0 1px rgba(88,166,255,.3) inset; }
+.toolbar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.scenarios { margin:0 0 16px; }
+.grid { display:grid; grid-template-columns:minmax(0,1.35fr) minmax(320px,.65fr); gap:18px; }
+@media (max-width:900px) { .grid { grid-template-columns:1fr; } }
+.panel { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:14px; }
+.cards { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; margin-bottom:12px; }
+.card { background:var(--panel); border:1px solid var(--border); border-radius:9px; padding:11px 12px; }
+.card .num { font-size:24px; font-weight:700; line-height:1.1; }
+.card.bad .num { color:var(--critical); }
+.card.good .num { color:var(--ok); }
+.card .label { color:var(--muted); font-size:10px; text-transform:uppercase; letter-spacing:.08em; }
+.callout { border:1px solid var(--border); border-radius:9px; padding:10px 12px; margin:10px 0 12px; }
+.callout.bad { border-color:rgba(248,81,73,.45); background:rgba(248,81,73,.08); }
+.callout.good { border-color:rgba(63,185,80,.4); background:rgba(63,185,80,.07); }
+.callout.warn { border-color:rgba(210,153,34,.4); background:rgba(210,153,34,.08); }
+.gantt { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:10px 12px; }
+.gantt-axis { display:flex; justify-content:space-between; color:var(--muted); font-size:11px;
+  margin:0 0 4px 88px; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }
+.gantt-row { display:flex; align-items:center; gap:8px; margin:7px 0; }
+.gantt-label { width:80px; flex:none; font-size:11px; color:var(--muted); }
+.gantt-track { flex:1; min-width:0; }
+.gantt-track svg { display:block; width:100%; height:24px; }
+.legend { display:flex; flex-wrap:wrap; gap:12px; color:var(--muted); font-size:11px; margin-top:8px; }
+.legend span { display:inline-flex; align-items:center; gap:5px; }
+.dot { display:inline-block; width:8px; height:8px; border-radius:50%; }
+.controls { display:flex; flex-direction:column; gap:8px; }
+.control { background:var(--panel2); border:1px solid var(--border); border-radius:8px; padding:8px 9px; }
+.control-head { display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:5px; }
+.control-head b { font-size:12px; }
+.control-head .muted { font-size:11px; }
+.control-row { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+.control-row label { color:var(--muted); font-size:11px; }
+.prio { min-width:26px; text-align:center; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }
+.diff { background:#0b0f14; border:1px solid var(--border); border-radius:8px; padding:10px;
+  font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace; white-space:pre-wrap; min-height:70px; }
+.diff .minus { color:#ff7b72; }
+.diff .plus { color:#3fb950; }
+table { width:100%; border-collapse:collapse; background:var(--panel); border:1px solid var(--border); border-radius:9px; overflow:hidden; }
+th,td { text-align:left; padding:7px 9px; border-bottom:1px solid var(--border); font-size:12px; }
+th { background:var(--panel2); color:var(--muted); font-size:10px; text-transform:uppercase; letter-spacing:.08em; }
+tr:last-child td { border-bottom:none; }
+tr.miss td { background:rgba(248,81,73,.08); }
+footer { margin-top:32px; color:var(--muted); font-size:12px; border-top:1px solid var(--border); padding-top:14px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>QVM <span>Guard</span> · interactive what-if</h1>
+      <div class="muted">Change a priority or affinity and watch the global vCPU schedule recompute.</div>
+    </div>
+    <div class="muted small">
+      <a href="https://github.com/Neighhhh/qvm-guard">GitHub</a> · zero install · offline
+    </div>
+  </header>
+
+  <div class="toolbar scenarios">
+    <strong>Scenario:</strong>
+    <button class="scenario selected" data-scenario="mixed">Mixed-criticality · 8 pCPUs · 90%</button>
+    <button class="scenario" data-scenario="affinity">Affinity starvation · 4 pCPUs · idle core</button>
+  </div>
+
+  <div class="grid">
+    <div>
+      <div class="cards">
+        <div class="card" id="card-vcpus"><div class="num">0</div><div class="label">modeled vCPUs</div></div>
+        <div class="card" id="card-misses"><div class="num">0</div><div class="label">deadline misses</div></div>
+        <div class="card"><div class="num">10 ms</div><div class="label">simulated horizon</div></div>
+      </div>
+      <div id="callout" class="callout"></div>
+      <div class="gantt">
+        <div class="gantt-axis"><span>0 ms</span><span>5 ms</span><span>10 ms</span></div>
+        <div id="gantt"></div>
+        <div class="legend">
+          <span><i class="dot" style="background:var(--cluster)"></i>cluster-vm</span>
+          <span><i class="dot" style="background:var(--infotainment)"></i>infotainment-vm</span>
+          <span><i class="dot" style="background:var(--safety)"></i>safety-vm</span>
+        </div>
+      </div>
+
+      <h2>Per-vCPU result</h2>
+      <table>
+        <thead><tr><th>VM / vCPU</th><th>pCPU</th><th>Prio</th><th>Exec</th><th>On time</th><th>Late</th><th>Unfinished</th><th>Deadline misses</th><th>Max response</th></tr></thead>
+        <tbody id="tasks"></tbody>
+      </table>
+    </div>
+
+    <div>
+      <div class="panel">
+        <div class="toolbar" style="margin-bottom:10px">
+          <button class="primary" data-preset="broken">Broken</button>
+          <button data-preset="priority">Re-prioritise</button>
+          <button data-preset="isolate">Isolate</button>
+        </div>
+        <div class="muted small">Presets are generated from the current scenario. The controls below are live.</div>
+      </div>
+
+      <h2>vCPU controls</h2>
+      <div id="controls" class="controls"></div>
+
+      <h2>Minimal config diff</h2>
+      <div id="diff" class="diff"></div>
+      <div class="muted small" style="margin-top:8px">
+        Diff is generated from the current placement; it only shows changed <span class="mono">cpu</span> lines.
+      </div>
+    </div>
+  </div>
+
+  <footer>
+    Global fixed-priority preemptive vCPU model, 1 µs tick, affinity-aware. It excludes
+    interrupts, host threads, cache effects, context-switch cost, and the guest scheduler.
+    Use it to compare placements, not as a QNX timing guarantee.
+  </footer>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  const COLORS = {
+    "cluster-vm": "var(--cluster)",
+    "infotainment-vm": "var(--infotainment)",
+    "safety-vm": "var(--safety)",
+  };
+
+  const scenarios = {
+    mixed: {
+      name: "Mixed-criticality",
+      pcpus: 8,
+      horizon: 10000,
+      affinityOptions: [
+        ["_cpu-0", [0]], ["_cpu-1", [1]], ["_cpu-2", [2]], ["_cpu-3", [3]],
+        ["_cpu-4", [4]], ["_cpu-5", [5]], ["_cpu-6", [6]], ["_cpu-7", [7]],
+      ],
+      vcpus: [
+        { id: "safety-0", vm: "safety-vm", vcpu: 0, prio: 10, affinity: "_cpu-0", exec: 200, deadline: 500, criticality: "safety" },
+        { id: "safety-1", vm: "safety-vm", vcpu: 1, prio: 10, affinity: "_cpu-1", exec: 200, deadline: 500, criticality: "safety" },
+        { id: "inf-0", vm: "infotainment-vm", vcpu: 0, prio: 12, affinity: "_cpu-0", exec: 350, deadline: 1000 },
+        { id: "inf-1", vm: "infotainment-vm", vcpu: 1, prio: 11, affinity: "_cpu-0", exec: 350, deadline: 1000 },
+        { id: "cluster-0", vm: "cluster-vm", vcpu: 0, prio: 8, affinity: "_cpu-6", exec: 200, deadline: 1000 },
+        { id: "cluster-1", vm: "cluster-vm", vcpu: 1, prio: 8, affinity: "_cpu-7", exec: 200, deadline: 1000 },
+      ],
+    },
+    affinity: {
+      name: "Affinity starvation",
+      pcpus: 4,
+      horizon: 10000,
+      affinityOptions: [
+        ["_cpu-0", [0]], ["_cpu-1", [1]], ["_cpu-2", [2]], ["_cpu-3", [3]],
+        ["_cpu-0-1", [0, 1]],
+      ],
+      vcpus: [
+        { id: "safety-0", vm: "safety-vm", vcpu: 0, prio: 10, affinity: "_cpu-0", exec: 200, deadline: 500, criticality: "safety" },
+        { id: "inf-0", vm: "infotainment-vm", vcpu: 0, prio: 12, affinity: "_cpu-0-1", exec: 350, deadline: 1000 },
+        { id: "inf-1", vm: "infotainment-vm", vcpu: 1, prio: 11, affinity: "_cpu-0-1", exec: 350, deadline: 1000 },
+        { id: "cluster-0", vm: "cluster-vm", vcpu: 0, prio: 8, affinity: "_cpu-2", exec: 200, deadline: 1000 },
+      ],
+    },
+  };
+
+  let scenarioKey = "mixed";
+  let scenario = scenarios[scenarioKey];
+  let state = {};
+  let baseline = {};
+
+  const affMap = (label) => {
+    const found = scenario.affinityOptions.find(([name]) => name === label);
+    return found ? found[1] : [0];
+  };
+
+  function resetState() {
+    state = {};
+    baseline = {};
+    for (const v of scenario.vcpus) {
+      state[v.id] = { prio: v.prio, affinity: v.affinity };
+      baseline[v.id] = { prio: v.prio, affinity: v.affinity };
+    }
+  }
+
+  function simulate() {
+    const jobs = [];
+    let jobId = 0;
+    const workloads = scenario.vcpus.map((v) => ({
+      ...v,
+      affinity: affMap(state[v.id].affinity),
+      prio: state[v.id].prio,
+    }));
+    for (const w of workloads) {
+      for (let release = 0; release < scenario.horizon; release += 1000) {
+        jobs.push({
+          w, id: jobId++, release, deadline: release + w.deadline,
+          remaining: w.exec, completed: null, missed: false,
+          lastPcpu: null,
+        });
+      }
+    }
+    const segments = Array.from({ length: scenario.pcpus }, () => []);
+
+    for (let t = 0; t < scenario.horizon; t++) {
+      for (const j of jobs) {
+        if (j.remaining > 0 && j.completed === null && !j.missed && t >= j.deadline) {
+          j.missed = true;
+        }
+      }
+      const ready = jobs.filter((j) => j.release <= t && j.remaining > 0 && j.completed === null);
+      ready.sort((a, b) => (b.w.prio - a.w.prio) || (a.release - b.release) || (a.id - b.id));
+      const free = new Set([...Array(scenario.pcpus).keys()]);
+      const busy = new Set();
+      for (const j of ready) {
+        if (busy.has(j.w.id)) continue;
+        const allowed = j.w.affinity.filter((p) => free.has(p));
+        if (!allowed.length) continue;
+        const pcpu = allowed.includes(j.lastPcpu) ? j.lastPcpu : Math.min(...allowed);
+        free.delete(pcpu);
+        busy.add(j.w.id);
+        j.lastPcpu = pcpu;
+        j.remaining -= 1;
+        if (j.remaining === 0) j.completed = t + 1;
+        const segs = segments[pcpu];
+        const last = segs[segs.length - 1];
+        if (last && last.vm === j.w.vm && last.vcpu === j.w.vcpu && last.end === t) {
+          last.end = t + 1;
+        } else {
+          segs.push({ start: t, end: t + 1, vm: j.w.vm, vcpu: j.w.vcpu });
+        }
+      }
+    }
+
+    const tasks = workloads.map((w) => {
+      const list = jobs.filter((j) => j.w.id === w.id);
+      const onTime = list.filter((j) => j.completed !== null && j.completed <= j.deadline).length;
+      const late = list.filter((j) => j.completed !== null && j.completed > j.deadline).length;
+      const unfinished = list.filter((j) => j.completed === null && j.missed).length;
+      const missed = late + unfinished;
+      let maxResponse = 0;
+      for (const j of list) {
+        if (j.completed !== null) maxResponse = Math.max(maxResponse, j.completed - j.release);
+        else if (j.missed && j.deadline <= scenario.horizon) maxResponse = Math.max(maxResponse, j.deadline - j.release);
+      }
+      return {
+        ...w, jobs: list.length, onTime, late, unfinished, missed, maxResponse,
+        pcpu: w.affinity.length === 1 ? w.affinity[0] : null,
+      };
+    });
+
+    const totalMissed = tasks.reduce((sum, t) => sum + t.missed, 0);
+    const safetyMissed = tasks.filter((t) => t.criticality === "safety").reduce((sum, t) => sum + t.missed, 0);
+    return { segments, tasks, totalMissed, safetyMissed };
+  }
+
+  function renderGantt(result) {
+    const rows = [];
+    for (let p = 0; p < scenario.pcpus; p++) {
+      const segs = result.segments[p];
+      const util = (segs.reduce((sum, s) => sum + (s.end - s.start), 0) / scenario.horizon) * 100;
+      const miss = result.tasks.some((t) => t.missed && (t.affinity.includes(p)));
+      const rects = segs.map((s) => {
+        const x = (s.start / scenario.horizon) * 1000;
+        const width = Math.max(0.35, ((s.end - s.start) / scenario.horizon) * 1000);
+        return `<rect x="${x.toFixed(2)}" y="3" width="${width.toFixed(2)}" height="18" rx="2" fill="${COLORS[s.vm] || "#8b949e"}"><title>${s.vm}/vCPU${s.vcpu} ${s.start}-${s.end} us</title></rect>`;
+      }).join("");
+      rows.push(`<div class="gantt-row"><div class="gantt-label">pCPU ${p} <span class="${miss ? "badge" : ""}" style="color:${miss ? "var(--critical)" : "var(--muted)"}">${miss ? "miss" : util.toFixed(0) + "%"}</span></div><div class="gantt-track"><svg viewBox="0 0 1000 24" preserveAspectRatio="none">${rects}</svg></div></div>`);
+    }
+    document.getElementById("gantt").innerHTML = rows.join("");
+  }
+
+  function renderTasks(result) {
+    const body = result.tasks.map((t) => {
+      const pcpu = t.pcpu === null ? "affinity " + t.affinity.join(",") : "pCPU " + t.pcpu;
+      return `<tr class="${t.missed ? "miss" : ""}"><td>${t.vm}/vCPU${t.vcpu}</td><td>${pcpu}</td><td>${t.prio}</td><td>${t.exec} us</td><td>${t.onTime}</td><td>${t.late}</td><td>${t.unfinished}</td><td>${t.missed}</td><td>${t.maxResponse} us</td></tr>`;
+    }).join("");
+    document.getElementById("tasks").innerHTML = body;
+  }
+
+  function renderControls() {
+    const host = document.getElementById("controls");
+    host.innerHTML = scenario.vcpus.map((v) => {
+      const current = state[v.id];
+      const options = scenario.affinityOptions.map(([label]) =>
+        `<option value="${label}" ${label === current.affinity ? "selected" : ""}>${label}</option>`).join("");
+      return `<div class="control">
+        <div class="control-head"><b>${v.vm}/vCPU${v.vcpu}</b><span class="muted">exec ${v.exec} us · deadline ${v.deadline} us</span></div>
+        <div class="control-row">
+          <label>prio</label>
+          <button data-prio="${v.id}" data-delta="-1">−</button>
+          <span class="prio" id="prio-${v.id}">${current.prio}</span>
+          <button data-prio="${v.id}" data-delta="1">+</button>
+          <label>affinity</label>
+          <select data-affinity="${v.id}">${options}</select>
+        </div>
+      </div>`;
+    }).join("");
+    host.querySelectorAll("[data-prio]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const id = button.dataset.prio;
+        state[id].prio = Math.max(1, Math.min(255, state[id].prio + Number(button.dataset.delta)));
+        render();
+      });
+    });
+    host.querySelectorAll("[data-affinity]").forEach((select) => {
+      select.addEventListener("change", () => {
+        state[select.dataset.affinity].affinity = select.value;
+        render();
+      });
+    });
+  }
+
+  function renderDiff() {
+    const lines = [];
+    for (const v of scenario.vcpus) {
+      const old = baseline[v.id];
+      const current = state[v.id];
+      if (old.prio !== current.prio || old.affinity !== current.affinity) {
+        lines.push(`- cpu cluster ${old.affinity} sched ${old.prio}`);
+        lines.push(`+ cpu cluster ${current.affinity} sched ${current.prio}`);
+      }
+    }
+    const box = document.getElementById("diff");
+    if (!lines.length) {
+      box.textContent = "No changes — this is the broken baseline.";
+      return;
+    }
+    box.innerHTML = lines.map((line) => `<span class="${line.startsWith("-") ? "minus" : "plus"}">${line}</span>`).join("\n");
+  }
+
+  function render() {
+    const result = simulate();
+    document.getElementById("card-vcpus").querySelector(".num").textContent = result.tasks.length;
+    const missesCard = document.getElementById("card-misses");
+    missesCard.querySelector(".num").textContent = result.totalMissed;
+    missesCard.className = "card " + (result.totalMissed ? "bad" : "good");
+    const callout = document.getElementById("callout");
+    if (result.totalMissed) {
+      const safety = result.safetyMissed;
+      callout.className = "callout " + (safety ? "bad" : "warn");
+      callout.innerHTML = `<b>${result.totalMissed} deadline miss${result.totalMissed === 1 ? "" : "es"}</b> · <b>${safety} safety-critical</b>. ${safety ? "The safety vCPU is late." : "No safety-critical misses."}`;
+    } else {
+      callout.className = "callout good";
+      callout.innerHTML = "<b>No deadline misses.</b> This placement is schedulable in the model.";
+    }
+    renderGantt(result);
+    renderTasks(result);
+    renderControls();
+    renderDiff();
+    document.querySelectorAll(".scenario").forEach((b) => b.classList.toggle("selected", b.dataset.scenario === scenarioKey));
+  }
+
+  function setPreset(kind) {
+    resetState();
+    document.querySelectorAll("[data-preset]").forEach((b) => b.classList.toggle("selected", b.dataset.preset === kind));
+    if (scenarioKey === "mixed") {
+      if (kind === "priority") {
+        state["safety-0"].prio = 20; state["safety-1"].prio = 20;
+        state["inf-0"].prio = 5; state["inf-1"].prio = 4;
+      } else if (kind === "isolate") {
+        state["inf-0"].affinity = "_cpu-2"; state["inf-1"].affinity = "_cpu-3";
+      }
+    } else {
+      if (kind === "priority") {
+        state["safety-0"].prio = 20; state["inf-0"].prio = 5; state["inf-1"].prio = 4;
+      } else if (kind === "isolate") {
+        state["inf-0"].affinity = "_cpu-1"; state["inf-1"].affinity = "_cpu-3";
+      }
+    }
+    render();
+  }
+
+  function loadScenario(key) {
+    scenarioKey = key;
+    scenario = scenarios[key];
+    resetState();
+    render();
+  }
+
+  document.querySelectorAll(".scenario").forEach((button) => {
+    button.addEventListener("click", () => loadScenario(button.dataset.scenario));
+  });
+  document.querySelectorAll("[data-preset]").forEach((button) => {
+    button.addEventListener("click", () => setPreset(button.dataset.preset));
+  });
+
+  const params = new URLSearchParams(window.location.search);
+  const initial = scenarios[params.get("scenario")] ? params.get("scenario") : "mixed";
+  loadScenario(initial);
+  const preset = params.get("preset");
+  if (preset === "priority" || preset === "isolate") setPreset(preset);
+})();
+</script>
+</body>
+</html>

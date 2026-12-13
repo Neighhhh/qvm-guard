@@ -4,6 +4,8 @@
 
 QVM Guard catches the resource conflicts and vCPU placement bugs that turn a mixed-criticality QNX Hypervisor system into a missed deadline before it reaches the target.
 
+**Try it live:** [Interactive scheduling sandbox](https://neighhhh.github.io/qvm-guard/) — change priorities and affinity in the browser, zero install.
+
 ![QVM Guard HTML report](docs/report.png)
 
 ## Why this exists
