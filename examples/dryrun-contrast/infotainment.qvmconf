@@ -17,4 +17,4 @@ vdev virtio-blk
 # Per-VM valid; the same host resource as safety-vm.
 pass
     loc mem:0xfe200000,0x200000,rn
-    intr 58=57
+    intr infotainment-ioapic:58=57

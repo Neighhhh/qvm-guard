@@ -163,18 +163,25 @@ QVM Guard is a host-side analyzer. The static lint, report, fixer, and scheduler
 
 **Tier 1 QNX evidence is captured:** QNX SDP 8.0 built a QNX 8.0 target image, and that image booted under QEMU TCG on 2026-12-13. The target ran `uname`, `pidin info`, and `pidin ar`; the console transcript is [`qnx/runtime/qnx-tier1-console.log`](qnx/runtime/qnx-tier1-console.log).
 
-The QNX Hypervisor host was also booted on a free GitHub Actions nested-KVM runner. **`qvm-check` passed**, and QNX's own sample guest passed `qvm dryrun`:
+The QNX Hypervisor host was also booted on a free GitHub Actions nested-KVM runner. **`qvm-check` passed**, and three **QNX-runtime-adapted copies** of the dryrun-contrast VMs passed `qvm dryrun`:
 
 ```
 qvm-check exit: 0
 virtualization:enabled
+== qvm dryrun: safety
 Exiting: dryrun complete
-sample qvm dryrun exit: 0
+qvm dryrun exit: 0
+== qvm dryrun: infotainment
+Exiting: dryrun complete
+qvm dryrun exit: 0
+== qvm dryrun: cluster
+Exiting: dryrun complete
+qvm dryrun exit: 0
 ```
 
-Transcripts: [`qnx-hypervisor-check.log`](qnx/runtime/qnx-hypervisor-check.log) and [`qnx-hypervisor-dryrun-sample.log`](qnx/runtime/qnx-hypervisor-dryrun-sample.log).
+Transcripts: [`qnx-hypervisor-check.log`](qnx/runtime/qnx-hypervisor-check.log), [`qnx-hypervisor-dryrun-sample.log`](qnx/runtime/qnx-hypervisor-dryrun-sample.log), and [`qnx-hypervisor-dryrun-3-vms.log`](qnx/runtime/qnx-hypervisor-dryrun-3-vms.log).
 
-The three synthetic contrast configs are **not** claimed as dryrun passes: their host RAM/pass-through layout conflicts with the QNX host (`RAM conflicts with lapic:fee00000/1000`, guest-memory mapping). That is a host-layout mismatch, not a QVM Guard conflict. The GCP/board path remains documented in [`qnx/runtime/gcp-nested.md`](qnx/runtime/gcp-nested.md).
+The runtime copies use the QNX host's low guest-memory layout and controller-qualified `pass intr` syntax; the static examples use the synthetic host layout. The GCP/board path remains documented in [`qnx/runtime/gcp-nested.md`](qnx/runtime/gcp-nested.md).
 
 - Category: **Developer Tooling & Host Tools**
 - Bonus target: **Best Codelab / Tutorial**

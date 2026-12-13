@@ -1,0 +1,12 @@
+=== QVM DRYRUN START ===
+== qvm dryrun: safety
+[safety.dryrun.qvmconf:15] Failed to arm a resource manager: Function not implemented
+Exiting: dryrun complete
+qvm dryrun exit: 0
+== qvm dryrun: infotainment
+Exiting: dryrun complete
+qvm dryrun exit: 0
+== qvm dryrun: cluster
+Exiting: dryrun complete
+qvm dryrun exit: 0
+=== QVM DRYRUN END ===

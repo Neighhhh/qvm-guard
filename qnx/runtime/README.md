@@ -33,7 +33,7 @@ Two viable paths remain:
 
 ## Colab path
 
-A Tier 1 boot was captured on 2026-12-13; the transcript is [`qnx-tier1-console.log`](qnx-tier1-console.log). It proves QNX 8.0 target execution, not `qvm`. Tier 2 was also partially captured on free GitHub Actions: `qvm-check` and QNX's sample `qvm dryrun` pass. See [`qnx-hypervisor-check.log`](qnx-hypervisor-check.log), [`qnx-hypervisor-dryrun-sample.log`](qnx-hypervisor-dryrun-sample.log), and [`github-actions-kvm.md`](github-actions-kvm.md). If you have no credit card, the free GitHub Actions route is in [`github-actions-kvm.md`](github-actions-kvm.md) (Freestyle fallback included).
+A Tier 1 boot was captured on 2026-12-13; the transcript is [`qnx-tier1-console.log`](qnx-tier1-console.log). It proves QNX 8.0 target execution, not `qvm`. Tier 2 evidence was captured on free GitHub Actions: `qvm-check` passed, and QNX's sample plus three runtime-adapted contrast VMs passed `qvm dryrun`. See [`qnx-hypervisor-check.log`](qnx-hypervisor-check.log), [`qnx-hypervisor-dryrun-sample.log`](qnx-hypervisor-dryrun-sample.log), [`qnx-hypervisor-dryrun-3-vms.log`](qnx-hypervisor-dryrun-3-vms.log), and [`github-actions-kvm.md`](github-actions-kvm.md). If you have no credit card, the free GitHub Actions route is in [`github-actions-kvm.md`](github-actions-kvm.md) (Freestyle fallback included).
 
 ## Build the images
 

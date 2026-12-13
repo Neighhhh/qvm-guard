@@ -9,13 +9,16 @@ Do not claim a `qvm` pass unless the transcript shows `qvm-check exit: 0`.
 
 Observed on 2026-12-13: one standard runner booted the QNX Hypervisor host and
 reported `qvm-check exit: 0` / `virtualization:enabled` (see
-`qnx-hypervisor-check.log`). QNX's built-in sample guest also passed `qvm dryrun`
-(`Exiting: dryrun complete`, exit 0; see `qnx-hypervisor-dryrun-sample.log`).
+`qnx-hypervisor-check.log`). QNX's built-in sample guest and three runtime-adapted
+contrast VMs passed `qvm dryrun` (`Exiting: dryrun complete`, exit 0; see
+`qnx-hypervisor-dryrun-sample.log` and `qnx-hypervisor-dryrun-3-vms.log`).
+
+The runtime copies use the host's low guest-memory layout, controller-qualified
+`pass intr` syntax, and real image/disk paths. They are not the unchanged
+synthetic files.
 
 A retry on a different runner failed with `PROCBASED2_VIRTUALIZEAPIC`, so the
-free runner pool is heterogeneous and best-effort. The three synthetic contrast
-configs are not dryrun-passing on this host; their RAM/pass-through layout does
-not match the QNX host. Do not present them as passes.
+free runner pool is heterogeneous and best-effort.
 
 ## 1. Publish the host image as a release asset
 

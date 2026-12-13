@@ -213,7 +213,7 @@ class CliTests(unittest.TestCase):
             self.assertEqual(code, 2)
             html = report.read_text(encoding="utf-8")
             self.assertIn("Pass-through resources", html)
-            self.assertIn("pass intr 58=57", html)
+            self.assertIn("pass intr infotainment-ioapic:58=57", html)
 
     def test_report_with_workloads_includes_simulation(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

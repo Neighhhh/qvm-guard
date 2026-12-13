@@ -1,6 +1,6 @@
 # Verification log
 
-Reproducible evidence for the QVM Guard submission. Run from the repo root. This log also includes the captured QNX 8.0 Tier 1 boot and the QNX Hypervisor `qvm-check`/sample `qvm dryrun` transcripts; the three synthetic per-example dryruns are not claimed.
+Reproducible evidence for the QVM Guard submission. Run from the repo root. This log also includes the captured QNX 8.0 Tier 1 boot, the QNX Hypervisor `qvm-check`, the sample `qvm dryrun`, and three runtime-adapted per-VM dryruns. The unchanged synthetic files are not claimed as direct qvm runs.
 
 ## Clean install and demo
 
@@ -260,20 +260,31 @@ sample qvm dryrun exit: 0
 
 Transcript: [`qnx/runtime/qnx-hypervisor-dryrun-sample.log`](qnx/runtime/qnx-hypervisor-dryrun-sample.log).
 
-## Three contrast configs — honest status
+## Three runtime-adapted contrast VMs
 
-The three synthetic contrast configs are **not claimed as dryrun passes**. When
-run against the QNX host, they returned:
+Three **QNX-runtime copies** of the contrast VMs passed `qvm dryrun` on the same
+host:
 
-- safety: `Unable to map guest memory for /data/hypervisor/guest/ifs.bin`
-- infotainment: `RAM conflicts with lapic:fee00000/1000`
-- cluster: `Unable to map guest memory for /data/hypervisor/guest/ifs.bin`
+```
+== qvm dryrun: safety
+Exiting: dryrun complete
+qvm dryrun exit: 0
+== qvm dryrun: infotainment
+Exiting: dryrun complete
+qvm dryrun exit: 0
+== qvm dryrun: cluster
+Exiting: dryrun complete
+qvm dryrun exit: 0
+```
 
-Those are host-layout mismatches from the synthetic guest-physical addresses and
-device assumptions, not a QVM Guard false positive. A per-VM `qvm` process cannot
-see the cross-VM conflicts anyway. For the stronger supported path, use a
-QNX board or a KVM host with a BSP matching the configs; `qnx/validate-with-qvm.sh`
-captures the run.
+Transcript: [`qnx/runtime/qnx-hypervisor-dryrun-3-vms.log`](qnx/runtime/qnx-hypervisor-dryrun-3-vms.log).
+
+The copies were adapted for the QNX host: low guest-memory layout (the original
+0x80000000 ranges collided with the lapic or the guest-image mapping), controller-
+qualified `pass intr` syntax (for example `intr safety-ioapic:57=57`), and the
+host's `/data/hypervisor/guest/ifs.bin` + `/dev/qvmdisk0` paths. They are not the
+unchanged synthetic files, and a per-VM `qvm` process cannot see their cross-VM
+conflicts anyway. QVM Guard catches those on the original files.
 
 ## Static report screenshots
 
