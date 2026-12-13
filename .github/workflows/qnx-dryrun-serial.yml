@@ -1,0 +1,57 @@
+name: qnx-dryrun-serial
+
+on:
+  workflow_dispatch:
+    inputs:
+      host_tag:
+        description: "Release tag containing qnx-hv-host.tgz"
+        required: true
+        default: "qnx-host"
+
+permissions:
+  contents: read
+
+jobs:
+  dryrun:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Enable /dev/kvm
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Check nested virtualization
+        run: |
+          grep -m1 -owE 'vmx|svm' /proc/cpuinfo
+          ls -l /dev/kvm
+
+      - name: Install QEMU and pexpect
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86
+          python3 -m pip install -q pexpect
+
+      - name: Download host image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p /tmp/qnx-hv
+          gh release download "${{ inputs.host_tag }}" \
+            --pattern qnx-hv-host.tgz --dir /tmp/qnx-hv
+          tar -xzf /tmp/qnx-hv/qnx-hv-host.tgz -C /tmp/qnx-hv
+
+      - name: Run qvm dryrun over serial
+        run: |
+          python3 qnx/runtime/serial-dryrun.py /tmp/qnx-hv/host
+
+      - name: Upload serial transcript
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qnx-dryrun-serial
+          path: /tmp/qnx-hv/host/qnx-serial.out
