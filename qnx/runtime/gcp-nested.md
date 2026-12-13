@@ -67,6 +67,21 @@ tar -xzf /tmp/qnx-hv-host.tgz -C ~/qnx-hv
 find ~/qnx-hv -maxdepth 3 -type f | head -40
 ```
 
+The host image built for this run also has a `post_start.custom` snippet that
+prints `qvm-check` and `/proc/config` automatically. If you rebuild the host,
+add the same snippet before the final `mkqnximage --build`:
+
+```sh
+cat > local/snippets/post_start.custom <<'EOF'
+echo "=== QVM CHECK START ==="
+uname -a
+qvm-check
+echo "qvm-check exit: $?"
+grep virtualization /proc/config || true
+echo "=== QVM CHECK END ==="
+EOF
+```
+
 `mkqnximage` normally writes a run script and an `output/` directory. Find the
 launch script and inspect it:
 
