@@ -1,0 +1,6 @@
+=== QVM SAMPLE DRYRUN START ===
+[sample.dryrun.qvmconf:39] Vendor feature VIRTIO_NET_VF_GUEST_TS configured at bit 127
+[sample.dryrun.qvmconf:23] Failed to arm a resource manager: Function not implemented
+Exiting: dryrun complete
+sample qvm dryrun exit: 0
+=== QVM SAMPLE DRYRUN END ===

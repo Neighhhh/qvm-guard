@@ -159,14 +159,18 @@ QVM Guard is a host-side analyzer. The static lint, report, fixer, and scheduler
 
 **Tier 1 QNX evidence is captured:** QNX SDP 8.0 built a QNX 8.0 target image, and that image booted under QEMU TCG on 2026-12-13. The target ran `uname`, `pidin info`, and `pidin ar`; the console transcript is [`qnx/runtime/qnx-tier1-console.log`](qnx/runtime/qnx-tier1-console.log).
 
-The QNX Hypervisor host was also booted on a free GitHub Actions nested-KVM runner, and **`qvm-check` passed**:
+The QNX Hypervisor host was also booted on a free GitHub Actions nested-KVM runner. **`qvm-check` passed**, and QNX's own sample guest passed `qvm dryrun`:
 
 ```
 qvm-check exit: 0
 virtualization:enabled
+Exiting: dryrun complete
+sample qvm dryrun exit: 0
 ```
 
-The transcript is [`qnx/runtime/qnx-hypervisor-check.log`](qnx/runtime/qnx-hypervisor-check.log). No `qvm dryrun` pass is claimed yet; the per-VM dryrun is still being adapted. The GCP/board path remains documented in [`qnx/runtime/gcp-nested.md`](qnx/runtime/gcp-nested.md).
+Transcripts: [`qnx-hypervisor-check.log`](qnx/runtime/qnx-hypervisor-check.log) and [`qnx-hypervisor-dryrun-sample.log`](qnx/runtime/qnx-hypervisor-dryrun-sample.log).
+
+The three synthetic contrast configs are **not** claimed as dryrun passes: their host RAM/pass-through layout conflicts with the QNX host (`RAM conflicts with lapic:fee00000/1000`, guest-memory mapping). That is a host-layout mismatch, not a QVM Guard conflict. The GCP/board path remains documented in [`qnx/runtime/gcp-nested.md`](qnx/runtime/gcp-nested.md).
 
 - Category: **Developer Tooling & Host Tools**
 - Bonus target: **Best Codelab / Tutorial**

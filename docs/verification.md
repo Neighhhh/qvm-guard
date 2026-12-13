@@ -1,6 +1,6 @@
 # Verification log
 
-Reproducible evidence for the QVM Guard submission. Run from the repo root. This log records host-side runs only; no `qvm` transcript is claimed.
+Reproducible evidence for the QVM Guard submission. Run from the repo root. This log also includes the captured QNX 8.0 Tier 1 boot and the QNX Hypervisor `qvm-check`/sample `qvm dryrun` transcripts; the three synthetic per-example dryruns are not claimed.
 
 ## Clean install and demo
 
@@ -245,16 +245,35 @@ The runner pool is heterogeneous. A retry on a different runner failed
 (`PROCBASED2_VIRTUALIZEAPIC`), so this is best-effort free infrastructure, not
 a guaranteed CI platform.
 
-## `qvm dryrun` status
+## QNX sample `qvm dryrun`
 
-`qvm dryrun` on the three adapted contrast configs is **not claimed yet**. The
-host booted and `qvm-check` passed, but the dryrun loop returned
-`can not open ''`; that is an invocation/config issue still being debugged.
-No per-VM dryrun pass is claimed.
+The same host also ran QNX's built-in sample guest config with `dryrun`:
 
-For the stronger known-good path, `qnx/runtime/gcp-nested.md` documents a
-supported nested-KVM host or board. `qnx/validate-with-qvm.sh` captures the real
-run.
+```
+=== QVM SAMPLE DRYRUN START ===
+[sample.dryrun.qvmconf:39] Vendor feature VIRTIO_NET_VF_GUEST_TS configured at bit 127
+[sample.dryrun.qvmconf:23] Failed to arm a resource manager: Function not implemented
+Exiting: dryrun complete
+sample qvm dryrun exit: 0
+=== QVM SAMPLE DRYRUN END ===
+```
+
+Transcript: [`qnx/runtime/qnx-hypervisor-dryrun-sample.log`](qnx/runtime/qnx-hypervisor-dryrun-sample.log).
+
+## Three contrast configs — honest status
+
+The three synthetic contrast configs are **not claimed as dryrun passes**. When
+run against the QNX host, they returned:
+
+- safety: `Unable to map guest memory for /data/hypervisor/guest/ifs.bin`
+- infotainment: `RAM conflicts with lapic:fee00000/1000`
+- cluster: `Unable to map guest memory for /data/hypervisor/guest/ifs.bin`
+
+Those are host-layout mismatches from the synthetic guest-physical addresses and
+device assumptions, not a QVM Guard false positive. A per-VM `qvm` process cannot
+see the cross-VM conflicts anyway. For the stronger supported path, use a
+QNX board or a KVM host with a BSP matching the configs; `qnx/validate-with-qvm.sh`
+captures the run.
 
 ## Static report screenshots
 
