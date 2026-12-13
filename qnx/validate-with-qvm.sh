@@ -8,7 +8,7 @@ if ! command -v qvm >/dev/null 2>&1; then
     exit 1
 fi
 
-if command -v qvm-check >/dev/null 2>&1; then
+if [ "${QVM_GUARD_SKIP_CHECK:-0}" != "1" ] && command -v qvm-check >/dev/null 2>&1; then
     echo "== qvm-check"
     qvm-check || true
     echo

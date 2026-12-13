@@ -50,13 +50,30 @@ account has more than one key):
 
 ```bash
 QSC=/content/qnxinstall/qnxsoftwarecenter/qnxsoftwarecenter_clt
+# Offline key activation (preferred):
+$QSC -addLicenseKey "$QNX_LICENSE_KEY"
+
+# Or, if the key is already deployed to your account:
 $QSC -syncLicenseKeys -myqnx.user="$QNX_USER" -myqnx.password="$QNX_PASSWORD" \
   -activateAll -listLicenseKeys
-$QSC -mirror -myqnx.user="$QNX_USER" -myqnx.password="$QNX_PASSWORD"
-$QSC -cleanInstall -destination /content/qnx800 -installBaseline com.qnx.qnx800 \
+
+$QSC -mirrorBaseline qnx800 \
+  -myqnx.user="$QNX_USER" -myqnx.password="$QNX_PASSWORD"
+
+$QSC -cleanInstall -destination /content/qnx800 \
+  -installBaseline com.qnx.qnx800 \
   -myqnx.user="$QNX_USER" -myqnx.password="$QNX_PASSWORD"
 source /content/qnx800/qnxsdp-env.sh
 which qcc mkqnximage
+```
+
+Install the Hypervisor group package too:
+
+```bash
+QSC=/content/qnxinstall/qnxsoftwarecenter/qnxsoftwarecenter_clt
+$QSC -destination /content/qnx800 \
+  -installPackage com.qnx.qnx800.target.hypervisor.group \
+  -myqnx.user="$QNX_USER" -myqnx.password="$QNX_PASSWORD"
 ```
 
 ## 3. Build and boot a QEMU image

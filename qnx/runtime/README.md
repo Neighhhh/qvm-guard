@@ -14,7 +14,7 @@ The second is the valuable one. `qvm dryrun` initializes a VM and exits before l
 1. **A no-charge non-commercial QNX SDP 8.0 license** and a myQNX account.
    - QNX may label it "QNX Non-Commercial License" or "QNX Everywhere"; the non-commercial license is the core of QNX Everywhere.
    - QNX Everywhere now includes QNX Hypervisor 8.0; the plain SDP entitlement is enough for the Tier 1 QNX OS boot.
-2. **QNX SDP 8.0 + QNX Hypervisor** installed through QNX Software Center.
+2. **QNX SDP 8.0 + QNX Hypervisor** installed through QNX Software Center. The Hypervisor group package is `com.qnx.qnx800.target.hypervisor.group`.
 3. **A supported development host.** QNX SDP officially supports Ubuntu 20.04/22.04/24.04 and RHEL 9. Colab is Ubuntu 22.04; Arch is not officially supported.
 4. **Hardware virtualization for `qvm`.** The hypervisor needs VMX/SVM. If QNX runs inside QEMU, the host must expose KVM and nested virtualization.
 
@@ -33,7 +33,7 @@ Two viable paths remain:
 
 ## Colab path
 
-If you only have Colab, see [`colab.md`](colab.md) for the **Tier 1** path: install QNX SDP, build a QEMU QNX 8.0 image, boot it headless, and capture real QNX 8.0 boot/toolchain evidence. It cannot run `qvm` because Colab lacks hardware virtualization.
+If you only have Colab, see [`colab.md`](colab.md) for the **Tier 1** path: install QNX SDP, build a QEMU QNX 8.0 image, boot it headless, and capture real QNX 8.0 boot/toolchain evidence. It cannot run `qvm` because Colab lacks hardware virtualization. For the stronger Tier 2 evidence, see [`gcp-nested.md`](gcp-nested.md).
 
 ## Build the images
 
@@ -45,7 +45,7 @@ source ~/qnx800/qnxsdp-env.sh
 # 1. Build a guest image
 mkdir -p ~/qnx-hv/guest
 cd ~/qnx-hv/guest
-mkqnximage --type=qvm --name=qnx-guest
+mkqnximage --type=qvm
 
 # 2. Build the hypervisor host in a separate directory
 mkdir -p ~/qnx-hv/host
@@ -53,7 +53,7 @@ cd ~/qnx-hv/host
 mkqnximage --qvm=yes --guest=~/qnx-hv/guest
 ```
 
-The official reference is [Using mkqnximage to build a QNX hypervisor system](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/build/build_methods.html). The `mkqnximage` output directory contains the QEMU launch script/disk image. If the generated script does not use KVM, add:
+The official reference is [Using mkqnximage to build a QNX hypervisor system](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/build/build_methods.html). The generated host image includes the guest passed with `--guest`; keep the host and guest build directories separate. The `mkqnximage` output directory contains the QEMU launch script/disk image. If the generated script does not use KVM, add:
 
 ```bash
 -enable-kvm -cpu host
@@ -72,18 +72,18 @@ grep virtualization /proc/config
 
 `qvm-check` should return `0`; `/proc/config` should say `virtualization:enabled`.
 
-Then copy the configs into the guest/host and run the existing helper:
+The synthetic configs reference `/vm/images/*` and `/dev/hd1t178`; replace those with real paths in copies before running dryrun, and record what changed. Then run the helper on the adapted copies:
 
 ```sh
-./qnx/validate-with-qvm.sh examples/dryrun-contrast/safety.qvmconf
-./qnx/validate-with-qvm.sh examples/dryrun-contrast/infotainment.qvmconf
-./qnx/validate-with-qvm.sh examples/dryrun-contrast/cluster.qvmconf
+./qnx/validate-with-qvm.sh /tmp/qvm-guard-dryrun/safety.qvmconf
+./qnx/validate-with-qvm.sh /tmp/qvm-guard-dryrun/infotainment.qvmconf
+./qnx/validate-with-qvm.sh /tmp/qvm-guard-dryrun/cluster.qvmconf
 ```
 
 Each helper call copies the config, appends `dryrun`, runs `qvm @ <file>`, and prints the result. Save the combined output:
 
 ```sh
-./qnx/validate-with-qvm.sh examples/dryrun-contrast/*.qvmconf \
+./qnx/runtime/collect-qvm-evidence.sh /tmp/qvm-guard-dryrun/*.qvmconf \
   | tee qnx/transcript.txt
 ```
 
