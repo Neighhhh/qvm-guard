@@ -28,12 +28,12 @@ If `check-host.sh` reports no `vmx`/`svm` flag or no `/dev/kvm`, `qvm` cannot ru
 
 Two viable paths remain:
 
-- **Tier 1 — run QVM Guard inside QNX 8.0:** the QNX Developer Desktop QSTI for QEMU includes Python and runs under TCG. This proves the tool runs on QNX, but not that `qvm` accepts the configs.
+- **Tier 1 — boot QNX 8.0 under QEMU TCG:** the captured transcript proves QNX 8.0 target execution. If the image includes Python, QVM Guard can also be run inside QNX; that is optional and not claimed by the current transcript.
 - **Tier 2 — run `qvm dryrun`:** requires a KVM/nested-virtualization Linux host or a real QNX board/Raspberry Pi 4B with QNX Hypervisor. This is the stronger evidence.
 
 ## Colab path
 
-If you only have Colab, see [`colab.md`](colab.md) for the **Tier 1** path: install QNX SDP, build a QEMU QNX 8.0 image, boot it headless, and capture real QNX 8.0 boot/toolchain evidence. It cannot run `qvm` because Colab lacks hardware virtualization. For the stronger Tier 2 evidence, see [`gcp-nested.md`](gcp-nested.md).
+A Tier 1 boot was captured on 2026-12-13; the transcript is [`qnx-tier1-console.log`](qnx-tier1-console.log). It proves QNX 8.0 target execution, not `qvm`. For the stronger Tier 2 evidence, see [`gcp-nested.md`](gcp-nested.md).
 
 ## Build the images
 

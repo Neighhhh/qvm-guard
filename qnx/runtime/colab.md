@@ -1,9 +1,11 @@
 # Optional Colab QNX 8.0 boot path
 
-This is an **optional** path for capturing a real QNX 8.0 target boot with no local
-QNX installation. It does not run QNX Hypervisor or `qvm`: Colab does not expose
-hardware virtualization. The submitted evidence does not depend on this path, and
-it has not been executed for the submission.
+This path was executed on **2026-12-13**: QNX SDP 8.0 built a QNX 8.0 target
+image, and it booted under QEMU TCG in Colab. The captured console transcript is
+[`qnx-tier1-console.log`](qnx-tier1-console.log).
+
+It does not run QNX Hypervisor or `qvm`: Colab does not expose hardware
+virtualization. It proves QNX 8.0 target execution, not a `qvm` run.
 
 A no-charge non-commercial QNX SDP 8.0 license is sufficient for the QNX OS boot.
 You do not need the QNX Hypervisor entitlement for this path.
@@ -97,18 +99,35 @@ EOF
 mkqnximage --build
 ```
 
-Run headless and capture the console:
+`mkqnximage --run=-h` expects a Linux bridge and `qemu-bridge-helper`. On Colab
+that fails with `Cannot find brctl` / `qemu-bridge-helper not setuid`. Boot the
+generated image directly with QEMU TCG instead:
 
 ```bash
-mkqnximage --run=-h
-sleep 90
-tail -120 output/qemu.out
-mkqnximage --stop
-cp output/qemu.out /content/qnx-evidence.txt
+cd /content/qnx-vm
+qemu-system-x86_64 \
+  -smp 4 --cpu max -m 4G \
+  -drive file=output/disk-qemu.vmdk,if=ide,id=drv0 \
+  -pidfile output/qemu.pid -nographic \
+  -kernel output/ifs.bin \
+  -serial file:output/qemu.out \
+  -object rng-random,filename=/dev/urandom,id=rng0 \
+  -device virtio-rng-pci,rng=rng0 -vga none
 ```
 
-Download `/content/qnx-evidence.txt` from Colab and, if you publish it, say
-exactly what it shows: a QNX 8.0 boot and target commands, not a `qvm` run.
+Run it in the background or from a second shell, wait about two minutes, then:
+
+```bash
+grep -A30 "QNX EVIDENCE START" /content/qnx-vm/output/qemu.out
+kill "$(cat /content/qnx-vm/output/qemu.pid)"
+```
+
+The observed boot reached `QNX noname 8.0.0 ... x86pc x86_64` and printed the
+`pidin` output. The sshd startup logged a `Memory fault` because the QEMU
+instance had no `vtnet0` interface; that does not affect the target boot or the
+evidence block.
+
+Download the transcript from Colab. Do not call this a `qvm` run.
 
 The QNX Hypervisor build and `qvm` commands for a KVM/board host are in
 [`README.md`](README.md).

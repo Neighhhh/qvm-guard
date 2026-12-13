@@ -191,9 +191,44 @@ qvm-guard simulate examples/affinity-starvation-fixed \
 
 Observed: safety on pCPU 0, infotainment on pCPU 1/3, cluster on pCPU 2; no deadline misses; exit code 0. `qvm-guard fix` on the broken scenario produces the same pCPU 1/3 placement.
 
+## QNX 8.0 Tier 1 boot
+
+QNX SDP 8.0 was installed in Colab and built a QNX 8.0 QEMU target:
+
+```bash
+source /content/qnx800/qnxsdp-env.sh
+mkdir -p /content/qnx-vm && cd /content/qnx-vm
+mkqnximage --type=qemu --arch=x86_64 --build
+mkqnximage --build
+```
+
+`mkqnximage --run=-h` was not usable on Colab because it expects a Linux bridge
+and setuid `qemu-bridge-helper`; the image was booted directly under QEMU TCG
+with `-cpu max`. The full transcript is
+[`qnx/runtime/qnx-tier1-console.log`](qnx/runtime/qnx-tier1-console.log).
+
+Observed:
+
+```
+=== QNX EVIDENCE START ===
+QNX noname 8.0.0 2026/10/30-09:10:05EDT x86pc x86_64
+CPU:X86_64 Release:8.0.0  FreeMem:3902MB/4095MB BootTime:Dec 13 04:06:15 UTC 2026
+Processes: 18, Threads: 121
+...
+=== QNX EVIDENCE END ===
+Startup complete
+```
+
+This proves a real QNX 8.0 target boot and target command execution. It does
+**not** prove `qvm-check` or `qvm dryrun`; Colab has no hardware virtualization.
+
 ## Runtime evidence
 
-No `qvm` transcript is claimed. `qnx/runtime/check-host.sh` describes the hardware-virtualization capabilities `qvm` needs, and `qnx/validate-with-qvm.sh` captures the real run on a supported host or board. The submitted evidence is the static model, tests, and host-side scheduler.
+No `qvm` transcript is claimed. The Tier 1 QNX 8.0 boot above is captured;
+`qnx/runtime/check-host.sh` describes the hardware-virtualization capabilities
+`qvm` needs, and `qnx/validate-with-qvm.sh` captures the real run on a supported
+host or board. Tier 2 is documented in `qnx/runtime/gcp-nested.md` but has not
+been executed.
 
 ## Static report screenshots
 
