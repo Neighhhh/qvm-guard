@@ -6,7 +6,7 @@ This codelab takes a three-VM automotive hypervisor configuration with three pla
 
 **You need:** Python 3.10+ and this repository. No QNX installation is required for the static lab or the scheduling what-if; a QNX Hypervisor host is optional for the `qvm` dry-run step.
 
-**Prefer Google Colab?** Open [`QVM_Guard_Colab.ipynb`](QVM_Guard_Colab.ipynb) and replace `<repo-url>` with the public repository URL.
+**Prefer Google Colab?** Open [`QVM_Guard_Colab.ipynb`](QVM_Guard_Colab.ipynb) and replace `https://github.com/Neighhhh/qvm-guard` with the public repository URL.
 
 ### 1. Install
 

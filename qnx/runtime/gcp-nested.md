@@ -4,7 +4,7 @@ This runbook is for the **only** remaining high-value runtime evidence:
 `qvm-check` and `qvm dryrun` running on a real QNX Hypervisor host.
 
 It has **not** been executed for the submitted evidence. Do not update
-`README.md`, `SUBMISSION.md`, or `docs/verification.md` with a `qvm` transcript
+`README.md` or `docs/verification.md` with a `qvm` transcript
 until the commands below actually succeed.
 
 ## What you need
