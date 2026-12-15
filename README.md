@@ -44,9 +44,13 @@ Per-VM qvm dryrun: PASS (3/3) | System-level QVM Guard: FAIL (3 critical, 3 warn
 ```bash
 git clone https://github.com/Neighhhh/qvm-guard
 cd qvm-guard
-python3 -m pip install -e .
+python3 -m venv .venv
+source .venv/bin/activate  # Windows: .venv\Scripts\activate
+python -m pip install -e .
 qvm-guard demo
 ```
+
+Using a virtual environment avoids the PEP 668 `externally-managed-environment` error on Arch Linux, recent Debian/Ubuntu, and similar distributions. After activation, the `qvm-guard` command resolves to the editable install in `.venv`.
 
 The demo runs on a three-VM automotive cockpit (`safety-vm`, `infotainment-vm`, `cluster-vm`) packaged right inside the wheel:
 

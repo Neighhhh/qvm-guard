@@ -37,10 +37,12 @@ This codelab takes a three-VM automotive hypervisor configuration with four plan
 
 ```bash
 cd qvm-guard
-python3 -m pip install -e .
+python3 -m venv .venv
+source .venv/bin/activate  # Windows: .venv\Scripts\activate
+python -m pip install -e .
 ```
 
-If you do not want to install, prefix the commands with `PYTHONPATH=src` and use `python3 -m qvm_guard` instead of `qvm-guard`.
+If system `pip` is blocked by PEP 668 (`externally-managed-environment`), the virtual environment above keeps the install local to the repository. If you do not want to install at all, prefix the commands with `PYTHONPATH=src` and use `python3 -m qvm_guard` instead of `qvm-guard`.
 
 ### 2. Run the demo
 
