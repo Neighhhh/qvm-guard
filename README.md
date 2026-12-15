@@ -1,9 +1,9 @@
 # QVM Guard
 
 [![CI](https://github.com/Neighhhh/qvm-guard/actions/workflows/test.yml/badge.svg)](https://github.com/Neighhhh/qvm-guard/actions/workflows/test.yml)
-[![Live Sandbox](https://img.shields.io/badge/Live%20Sandbox-GitHub%20Pages-2ea44f)](https://neighhhh.github.io/qvm-guard/)
+[![Live Sandbox](https://img.shields.io/badge/Live%20Sandbox-GitHub%20Pages-00ba7c)](https://neighhhh.github.io/qvm-guard/)
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Neighhhh/qvm-guard/blob/main/codelab/QVM_Guard_Colab.ipynb)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-111111.svg)](LICENSE)
 
 **Catch the QNX Hypervisor configuration bug — and the cross-VM deadline miss it causes — before the target boots.**
 

@@ -270,14 +270,14 @@ def _e(value: object) -> str:
 
 
 _VM_COLORS = [
-    "#58a6ff",
-    "#3fb950",
-    "#d29922",
-    "#bc8cff",
-    "#ff7b72",
-    "#39c5cf",
-    "#f0883e",
-    "#a5d6ff",
+    "#d4d4d4",
+    "#00ba7c",
+    "#f59e0b",
+    "#a3a3a3",
+    "#fb923c",
+    "#e5e5e5",
+    "#ff5a65",
+    "#737373",
 ]
 
 
@@ -617,9 +617,9 @@ def render_topology_graph_svg(system: HypervisorSystem, findings: list[Finding])
         seen_vp.add((vm_key, pcpu))
         vm = vm_by_key[vm_key]
         is_conflict = pcpu in conflict_pcpus
-        stroke = "#f85149" if is_conflict else _vm_color(system, vm)
-        stroke_w = "2.2" if is_conflict else "1.6"
-        opacity = "0.95" if is_conflict else "0.6"
+        stroke = "#f4212e" if is_conflict else _vm_color(system, vm)
+        stroke_w = "2.2" if is_conflict else "1.5"
+        opacity = "0.95" if is_conflict else "0.65"
         y1 = vm_y[vm_key]
         y2 = pcpu_y[pcpu]
         svg_edges.append(
@@ -634,7 +634,7 @@ def render_topology_graph_svg(system: HypervisorSystem, findings: list[Finding])
         y2 = res_y[res_name]
         for vm_key in unique_owners:
             vm = vm_by_key[vm_key]
-            stroke = "#f85149" if is_conflict else _vm_color(system, vm)
+            stroke = "#f4212e" if is_conflict else _vm_color(system, vm)
             stroke_w = "2.2" if is_conflict else "1.4"
             dash = ' stroke-dasharray="5,3"' if is_conflict else ""
             vm_pcpus = [p for vn, p, _ in vm_pcpu_edges if vn == vm_key]
@@ -646,9 +646,9 @@ def render_topology_graph_svg(system: HypervisorSystem, findings: list[Finding])
             )
 
     svg_nodes: list[str] = []
-    svg_nodes.append('<text x="24" y="24" fill="#8b949e" font-size="11" font-weight="700" letter-spacing="1">GUEST VMS</text>')
-    svg_nodes.append('<text x="442" y="24" fill="#8b949e" font-size="11" font-weight="700" letter-spacing="1">HOST PCPUS</text>')
-    svg_nodes.append('<text x="762" y="24" fill="#8b949e" font-size="11" font-weight="700" letter-spacing="1">HOST RESOURCES &amp; IPC</text>')
+    svg_nodes.append('<text x="24" y="24" fill="#808080" font-size="11" font-weight="600" letter-spacing="0.8">GUEST VMS</text>')
+    svg_nodes.append('<text x="442" y="24" fill="#808080" font-size="11" font-weight="600" letter-spacing="0.8">HOST PCPUS</text>')
+    svg_nodes.append('<text x="762" y="24" fill="#808080" font-size="11" font-weight="600" letter-spacing="0.8">HOST RESOURCES &amp; IPC</text>')
 
     for key, vm in vm_by_key.items():
         y = vm_y[key]
@@ -658,29 +658,29 @@ def render_topology_graph_svg(system: HypervisorSystem, findings: list[Finding])
         detail = f"{len(vm.vcpus)} vCPU · {format_bytes(vm.ram_bytes)}"
         svg_nodes.append(
             f'<g>'
-            f'<rect x="24" y="{y - 21:.1f}" width="224" height="42" rx="8" fill="#161b22" stroke="{color}" stroke-width="1.6"/>'
-            f'<rect x="24" y="{y - 21:.1f}" width="5" height="42" rx="2" fill="{color}"/>'
-            f'<text x="38" y="{y - 3:.1f}" fill="#e6edf3" font-size="12" font-weight="700">{_e(vm.name)}{_e(crit_label)}</text>'
-            f'<text x="38" y="{y + 13:.1f}" fill="#8b949e" font-size="10.5">{_e(detail)}</text>'
+            f'<rect x="24" y="{y - 21:.1f}" width="224" height="42" rx="8" fill="#121212" stroke="#2c2c2c" stroke-width="1.2"/>'
+            f'<rect x="24" y="{y - 21:.1f}" width="4" height="42" rx="2" fill="{color}"/>'
+            f'<text x="38" y="{y - 3:.1f}" fill="#ffffff" font-size="12" font-weight="650">{_e(vm.name)}{_e(crit_label)}</text>'
+            f'<text x="38" y="{y + 13:.1f}" fill="#808080" font-size="10.5">{_e(detail)}</text>'
             f'</g>'
         )
 
     for pcpu in pcpu_nodes:
         y = pcpu_y[pcpu]
         is_conflict = pcpu in conflict_pcpus
-        stroke = "#f85149" if is_conflict else "#30363d"
-        fill = "rgba(248,81,73,0.12)" if is_conflict else "#161b22"
+        stroke = "#f4212e" if is_conflict else "#2c2c2c"
+        fill = "rgba(244,33,46,0.12)" if is_conflict else "#121212"
         users = [
             f"{vm_by_key[vn].name}:p{pr}" if pr is not None else vm_by_key[vn].name
             for vn, p, pr in vm_pcpu_edges
             if p == pcpu
         ]
         sub = f"{len(users)} vCPU · CONFLICT" if is_conflict else (f"{len(users)} vCPU" if users else "idle")
-        sub_color = "#ff7b72" if is_conflict else "#8b949e"
+        sub_color = "#ff5a65" if is_conflict else "#808080"
         svg_nodes.append(
             f'<g>'
-            f'<rect x="442" y="{y - 19:.1f}" width="156" height="38" rx="8" fill="{fill}" stroke="{stroke}" stroke-width="1.5"/>'
-            f'<text x="456" y="{y - 2:.1f}" fill="#e6edf3" font-size="12" font-weight="700">pCPU {pcpu}</text>'
+            f'<rect x="442" y="{y - 19:.1f}" width="156" height="38" rx="8" fill="{fill}" stroke="{stroke}" stroke-width="1.2"/>'
+            f'<text x="456" y="{y - 2:.1f}" fill="#ffffff" font-size="12" font-weight="650">pCPU {pcpu}</text>'
             f'<text x="456" y="{y + 12:.1f}" fill="{sub_color}" font-size="10.5">{_e(sub)}</text>'
             f'</g>'
         )
@@ -688,8 +688,8 @@ def render_topology_graph_svg(system: HypervisorSystem, findings: list[Finding])
     if not res_nodes:
         y = height / 2
         svg_nodes.append(
-            f'<rect x="762" y="{y - 18:.1f}" width="254" height="36" rx="8" fill="#161b22" stroke="#30363d" stroke-dasharray="4,3"/>'
-            f'<text x="778" y="{y + 4:.1f}" fill="#8b949e" font-size="11">No shared/pass-through resources</text>'
+            f'<rect x="762" y="{y - 18:.1f}" width="254" height="36" rx="8" fill="#121212" stroke="#2c2c2c" stroke-dasharray="4,3"/>'
+            f'<text x="778" y="{y + 4:.1f}" fill="#808080" font-size="11">No shared/pass-through resources</text>'
         )
     else:
         for res_name in res_nodes:
@@ -697,8 +697,8 @@ def render_topology_graph_svg(system: HypervisorSystem, findings: list[Finding])
             unique_owners = list(dict.fromkeys(resource_owners[res_name]))
             owner_names = sorted({vm_by_key[key].name for key in unique_owners})
             is_conflict = resource_conflict(res_name, unique_owners)
-            stroke = "#f85149" if is_conflict else "#30363d"
-            fill = "rgba(248,81,73,0.12)" if is_conflict else "#161b22"
+            stroke = "#f4212e" if is_conflict else "#2c2c2c"
+            fill = "rgba(244,33,46,0.12)" if is_conflict else "#121212"
             kind = resource_kinds.get(res_name, "resource")
             tag = conflict_rules_by_resource.get(res_name, "SHARED") if is_conflict else kind
             short_name = res_name if len(res_name) <= 28 else "..." + res_name[-25:]
@@ -707,9 +707,9 @@ def render_topology_graph_svg(system: HypervisorSystem, findings: list[Finding])
                 sub = sub[:33] + "..."
             svg_nodes.append(
                 f'<g>'
-                f'<rect x="762" y="{y - 19:.1f}" width="254" height="38" rx="8" fill="{fill}" stroke="{stroke}" stroke-width="1.5"/>'
-                f'<text x="774" y="{y - 2:.1f}" fill="#e6edf3" font-size="11.5" font-weight="650" font-family="ui-monospace,SFMono-Regular,Menlo,monospace">{_e(short_name)}</text>'
-                f'<text x="774" y="{y + 12:.1f}" fill="{"#ff7b72" if is_conflict else "#8b949e"}" font-size="10">{_e(sub)}</text>'
+                f'<rect x="762" y="{y - 19:.1f}" width="254" height="38" rx="8" fill="{fill}" stroke="{stroke}" stroke-width="1.2"/>'
+                f'<text x="774" y="{y - 2:.1f}" fill="#ffffff" font-size="11.5" font-weight="600" font-family="ui-monospace,SFMono-Regular,Menlo,monospace">{_e(short_name)}</text>'
+                f'<text x="774" y="{y + 12:.1f}" fill="{"#ff5a65" if is_conflict else "#808080"}" font-size="10">{_e(sub)}</text>'
                 f'</g>'
             )
 
@@ -737,7 +737,7 @@ def render_memory_maps_html(system: HypervisorSystem, findings: list[Finding]) -
                 continue
             start = region.resolved_start if region.resolved_start is not None else (region.start or 0)
             end = start + region.length
-            color = {"ram": "#2f81f7", "rom": "#a371f7", "reserve": "#6e7681"}.get(region.kind, "#58a6ff")
+            color = {"ram": "#d4d4d4", "rom": "#8a8a8a", "reserve": "#525252"}.get(region.kind, "#d4d4d4")
             entries.append((start, end, region.kind, f"{region.kind.upper()} {format_bytes(region.length)}", color))
         for vdev in vm.vdevs:
             if vdev.loc is not None:
@@ -745,7 +745,7 @@ def render_memory_maps_html(system: HypervisorSystem, findings: list[Finding]) -
                 if vdev.type == "8259" and start < 0x1000:
                     continue
                 end = start + (length if length > 0 else 0x1000)
-                entries.append((start, end, "vdev", f"vdev:{vdev.display_name}", "#d29922"))
+                entries.append((start, end, "vdev", f"vdev:{vdev.display_name}", "#f59e0b"))
         for passthrough in vm.passthrough:
             for loc in passthrough.locations:
                 if loc.kind == "mem" and loc.guest_start is not None and loc.length:
@@ -755,11 +755,11 @@ def render_memory_maps_html(system: HypervisorSystem, findings: list[Finding]) -
                             loc.guest_start + loc.length,
                             "pass",
                             f"pass:{loc.guest_start:#x}",
-                            "#39c5cf",
+                            "#00ba7c",
                         )
                     )
         if system.host.arch == "x86_64":
-            entries.append((0xFEE00000, 0xFEE01000, "lapic", "x86 LAPIC", "#8b949e"))
+            entries.append((0xFEE00000, 0xFEE01000, "lapic", "x86 LAPIC", "#525252"))
         if not entries:
             continue
 
@@ -786,16 +786,16 @@ def render_memory_maps_html(system: HypervisorSystem, findings: list[Finding]) -
         for idx, (start, end, kind, label, color) in enumerate(entries):
             x = idx * (box_w + gap)
             is_bad = overlap_flags[idx]
-            stroke = "#f85149" if is_bad else color
-            fill = "rgba(248,81,73,0.18)" if is_bad else "rgba(255,255,255,0.03)"
+            stroke = "#f4212e" if is_bad else color
+            fill = "rgba(244,33,46,0.14)" if is_bad else "#121212"
             short_lbl = label if len(label) <= 18 else label[:15] + "..."
             addr_lbl = f"{start:#x}"
             blocks.append(
                 f'<g>'
-                f'<rect x="{x:.1f}" y="18" width="{box_w:.1f}" height="40" rx="6" fill="{fill}" stroke="{stroke}" stroke-width="{"2" if is_bad else "1.4"}"/>'
-                f'<rect x="{x:.1f}" y="18" width="{box_w:.1f}" height="5" rx="2" fill="{stroke}"/>'
-                f'<text x="{x + 8:.1f}" y="38" fill="#e6edf3" font-size="10.5" font-weight="650">{_e(short_lbl)}</text>'
-                f'<text x="{x + 8:.1f}" y="52" fill="{"#ff7b72" if is_bad else "#8b949e"}" font-size="9.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace">{_e(addr_lbl)}</text>'
+                f'<rect x="{x:.1f}" y="18" width="{box_w:.1f}" height="40" rx="6" fill="{fill}" stroke="{"#f4212e" if is_bad else "#2c2c2c"}" stroke-width="{"1.6" if is_bad else "1.1"}"/>'
+                f'<rect x="{x:.1f}" y="18" width="{box_w:.1f}" height="3" rx="1.5" fill="{stroke}"/>'
+                f'<text x="{x + 8:.1f}" y="38" fill="#ffffff" font-size="10.5" font-weight="600">{_e(short_lbl)}</text>'
+                f'<text x="{x + 8:.1f}" y="52" fill="{"#ff5a65" if is_bad else "#808080"}" font-size="9.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace">{_e(addr_lbl)}</text>'
                 f'<title>{_e(label)}: {start:#x}..{max(start, end - 1):#x}{" (OVERLAP)" if is_bad else ""}</title>'
                 f'</g>'
             )
@@ -1035,17 +1035,17 @@ def _render_simulation(system: HypervisorSystem, simulation: SimulationResult | 
             else f'<span class="badge {"ok" if pcpu.utilization < 1.0 else "warning"}">{pcpu.utilization * 100:.0f}%</span>'
         )
         grid = "".join(
-            f'<line x1="{x}" y1="0" x2="{x}" y2="28" stroke="#30363d" stroke-width="0.6"/>'
+            f'<line x1="{x}" y1="0" x2="{x}" y2="28" stroke="#262626" stroke-width="0.6"/>'
             for x in (0, 250, 500, 750, 1000)
         )
         rects: list[str] = []
         for segment in pcpu.segments:
             if segment.vm == "__switch__":
-                color = "#6e7681"
+                color = "#525252"
                 title = f"context switch {segment.start}-{segment.end} us"
             else:
                 vm = _vm_by_name(system, segment.vm)
-                color = _vm_color(system, vm) if vm else "#8b949e"
+                color = _vm_color(system, vm) if vm else "#808080"
                 title = f"{segment.vm}/vCPU{segment.vcpu} {segment.start}-{segment.end} us"
             x = segment.start / horizon_us * 1000
             width = max(0.4, (segment.end - segment.start) / horizon_us * 1000)
@@ -1059,10 +1059,10 @@ def _render_simulation(system: HypervisorSystem, simulation: SimulationResult | 
             if ev.pcpu == pcpu.pcpu and ev.missed and ev.time_us <= horizon_us:
                 dx = ev.time_us / horizon_us * 1000
                 markers.append(
-                    f'<line x1="{dx:.2f}" y1="0" x2="{dx:.2f}" y2="28" stroke="#f85149" '
+                    f'<line x1="{dx:.2f}" y1="0" x2="{dx:.2f}" y2="28" stroke="#f4212e" '
                     f'stroke-width="1.3" stroke-dasharray="2.2,1.6">'
                     f'<title>MISSED DEADLINE: {_e(ev.vm)}/vCPU{ev.vcpu} at {ev.time_us} us</title></line>'
-                    f'<polygon points="{dx - 2.6:.2f},0 {dx + 2.6:.2f},0 {dx:.2f},4.2" fill="#f85149"/>'
+                    f'<polygon points="{dx - 2.6:.2f},0 {dx + 2.6:.2f},0 {dx:.2f},4.2" fill="#f4212e"/>'
                 )
         gantt_rows.append(
             f"""
@@ -1071,7 +1071,7 @@ def _render_simulation(system: HypervisorSystem, simulation: SimulationResult | 
               <div class="gantt-track">
                 <svg viewBox="0 0 1000 28" preserveAspectRatio="none" role="img"
                      aria-label="pCPU {pcpu.pcpu} scheduling timeline">
-                  <rect x="0" y="0" width="1000" height="28" fill="#1c2330" rx="3"/>
+                  <rect x="0" y="0" width="1000" height="28" fill="#141414" rx="4"/>
                   {grid}
                   {''.join(rects)}
                   {''.join(markers)}
@@ -1097,13 +1097,13 @@ def _render_simulation(system: HypervisorSystem, simulation: SimulationResult | 
             continue
         seen_vms.add(workload.vm)
         vm = _vm_by_name(system, workload.vm)
-        color = _vm_color(system, vm) if vm else "#8b949e"
+        color = _vm_color(system, vm) if vm else "#808080"
         legend_items.append(
             f'<span><i class="dot" style="background:{color}"></i>{_e(workload.vm)}</span>'
         )
     if any(ev.missed for ev in getattr(simulation, "deadline_events", [])):
         legend_items.append(
-            '<span><i class="dot" style="background:#f85149"></i>missed deadline cutoff</span>'
+            '<span><i class="dot" style="background:#f4212e"></i>missed deadline cutoff</span>'
         )
     legend = f'<div class="legend">{"".join(legend_items)}</div>' if legend_items else ""
 
@@ -1366,107 +1366,110 @@ def render_html(
 <title>QVM Guard report — {_e(system.host.name)}</title>
 <style>
   :root {{
-    --bg:#0d1117; --panel:#161b22; --panel2:#1c2330; --border:#30363d;
-    --text:#c9d1d9; --muted:#8b949e; --critical:#f85149; --error:#ff7b72;
-    --warning:#d29922; --info:#58a6ff; --ok:#3fb950;
+    --bg:#000000; --panel:#0a0a0a; --panel2:#141414; --border:#262626;
+    --text:#e5e5e5; --heading:#ffffff; --muted:#808080; --critical:#f4212e; --error:#ff5a65;
+    --warning:#f59e0b; --info:#d4d4d4; --ok:#00ba7c;
   }}
   * {{ box-sizing:border-box; }}
-  body {{ margin:0; background:var(--bg); color:var(--text);
-    font:14px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif; }}
-  .wrap {{ max-width:1180px; margin:0 auto; padding:28px 20px 60px; }}
+  html {{ background:#000000; color-scheme:dark; }}
+  body {{ margin:0; background:#000000; color:var(--text);
+    font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    -webkit-font-smoothing:antialiased; }}
+  .wrap {{ max-width:1180px; margin:0 auto; padding:26px 22px 60px; }}
   header {{ display:flex; justify-content:space-between; gap:20px; align-items:flex-start;
-    border-bottom:1px solid var(--border); padding-bottom:20px; margin-bottom:24px; }}
-  h1 {{ margin:0; font-size:24px; letter-spacing:-.02em; }}
-  h1 span {{ color:var(--info); }}
-  h2 {{ font-size:16px; margin:34px 0 12px; color:#e6edf3; }}
-  h3, h4 {{ margin:0 0 8px; }}
+    border-bottom:1px solid var(--border); padding-bottom:18px; margin-bottom:20px; }}
+  h1 {{ margin:0; font-size:22px; font-weight:700; letter-spacing:-.025em; color:var(--heading); }}
+  h1 span {{ color:var(--heading); }}
+  h2 {{ font-size:12px; font-weight:600; text-transform:uppercase; letter-spacing:.08em; margin:30px 0 11px; color:#8e8e8e; }}
+  h3, h4 {{ margin:0 0 8px; color:var(--heading); }}
   .muted {{ color:var(--muted); }}
   .small {{ font-size:12px; }}
   .mono {{ font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; }}
-  .cards {{ display:grid; grid-template-columns:repeat(4,1fr); gap:12px; margin:18px 0 8px; }}
-  .card {{ background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:14px; }}
-  .card .num {{ font-size:26px; font-weight:700; line-height:1.1; }}
-  .card .label {{ color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacing:.08em; }}
+  .cards {{ display:grid; grid-template-columns:repeat(4,1fr); gap:10px; margin:16px 0 8px; }}
+  .card {{ background:var(--panel); border:1px solid var(--border); border-radius:14px; padding:13px 15px; }}
+  .card .num {{ font-size:26px; font-weight:700; line-height:1.1; font-variant-numeric:tabular-nums; color:var(--heading); }}
+  .card .label {{ color:var(--muted); font-size:11px; font-weight:600; text-transform:uppercase; letter-spacing:.07em; margin-top:4px; }}
   .card.critical .num {{ color:var(--critical); }}
   .card.error .num {{ color:var(--error); }}
   .card.warning .num {{ color:var(--warning); }}
-  .card.info .num {{ color:var(--info); }}
-  .badge {{ display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px;
-    font-weight:700; letter-spacing:.04em; white-space:nowrap; }}
-  .badge.critical {{ background:rgba(248,81,73,.16); color:var(--critical); border:1px solid rgba(248,81,73,.35); }}
-  .badge.error {{ background:rgba(255,123,114,.14); color:var(--error); border:1px solid rgba(255,123,114,.35); }}
-  .badge.warning {{ background:rgba(210,153,34,.14); color:var(--warning); border:1px solid rgba(210,153,34,.35); }}
-  .badge.info {{ background:rgba(88,166,255,.14); color:var(--info); border:1px solid rgba(88,166,255,.35); }}
-  .badge.ok {{ background:rgba(63,185,80,.14); color:var(--ok); border:1px solid rgba(63,185,80,.35); }}
-  .badge.muted {{ background:rgba(139,148,158,.12); color:var(--muted); border:1px solid rgba(139,148,158,.3); }}
+  .card.info .num {{ color:var(--heading); }}
+  .badge {{ display:inline-block; padding:2px 8px; border-radius:9999px; font-size:10.5px;
+    font-weight:700; letter-spacing:.04em; white-space:nowrap; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }}
+  .badge.critical {{ background:rgba(244,33,46,.15); color:var(--critical); border:1px solid rgba(244,33,46,.38); }}
+  .badge.error {{ background:rgba(255,90,101,.14); color:var(--error); border:1px solid rgba(255,90,101,.34); }}
+  .badge.warning {{ background:rgba(245,158,11,.14); color:var(--warning); border:1px solid rgba(245,158,11,.36); }}
+  .badge.info {{ background:rgba(255,255,255,.08); color:#d4d4d4; border:1px solid #3a3a3a; }}
+  .badge.ok {{ background:rgba(0,186,124,.14); color:var(--ok); border:1px solid rgba(0,186,124,.36); }}
+  .badge.muted {{ background:rgba(255,255,255,.06); color:var(--muted); border:1px solid var(--border); }}
   table {{ width:100%; border-collapse:collapse; background:var(--panel);
-    border:1px solid var(--border); border-radius:10px; overflow:hidden; }}
-  th, td {{ text-align:left; padding:10px 12px; border-bottom:1px solid var(--border); vertical-align:top; }}
-  th {{ background:var(--panel2); color:var(--muted); font-size:11px; text-transform:uppercase;
-    letter-spacing:.08em; font-weight:600; }}
+    border:1px solid var(--border); border-radius:14px; overflow:hidden; }}
+  th, td {{ text-align:left; padding:9px 11px; border-bottom:1px solid var(--border); vertical-align:top; font-variant-numeric:tabular-nums; }}
+  th {{ background:var(--panel2); color:var(--muted); font-size:10.5px; text-transform:uppercase;
+    letter-spacing:.06em; font-weight:600; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }}
   tr:last-child td {{ border-bottom:none; }}
-  td.rule {{ font-family:ui-monospace,SFMono-Regular,Menlo,monospace; color:var(--info); white-space:nowrap; }}
+  td.rule {{ font-family:ui-monospace,SFMono-Regular,Menlo,monospace; color:var(--heading); font-weight:600; white-space:nowrap; }}
   td.loc {{ color:var(--muted); font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; white-space:nowrap; }}
   .fix {{ color:var(--muted); font-size:12px; margin-top:4px; }}
-  .empty {{ background:var(--panel); border:1px dashed var(--border); border-radius:10px;
+  .empty {{ background:var(--panel); border:1px dashed var(--border); border-radius:14px;
     padding:18px; color:var(--muted); }}
   .cpu-grid {{ display:grid; grid-template-columns:repeat(8,minmax(0,1fr)); gap:10px; align-items:start; }}
-  .cpu-column {{ background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:10px; min-height:92px; }}
-  .cpu-column.conflict {{ border-color:rgba(248,81,73,.65); box-shadow:0 0 0 1px rgba(248,81,73,.25) inset; }}
-  .cpu-column.warning {{ border-color:rgba(210,153,34,.65); box-shadow:0 0 0 1px rgba(210,153,34,.25) inset; }}
-  .cpu-head {{ display:flex; justify-content:space-between; align-items:center; gap:6px;
-    font-size:12px; color:var(--muted); margin-bottom:8px; }}
-  .chip {{ background:var(--panel2); border-left:3px solid var(--info); border-radius:7px;
+  .cpu-column {{ background:var(--panel); border:1px solid var(--border); border-radius:14px; padding:10px; min-height:92px; }}
+  .cpu-column.conflict {{ border-color:rgba(244,33,46,.6); box-shadow:0 0 0 1px rgba(244,33,46,.22) inset; }}
+  .cpu-column.warning {{ border-color:rgba(245,158,11,.6); box-shadow:0 0 0 1px rgba(245,158,11,.2) inset; }}
+  .cpu-head {{ display:flex; justify-content:space-between; align-items:center; gap:4px;
+    font-size:11px; color:var(--muted); margin-bottom:8px; white-space:nowrap; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }}
+  .chip {{ background:var(--panel2); border-left:3px solid #d4d4d4; border-radius:8px;
     padding:7px 8px; margin:6px 0; }}
-  .chip-vm {{ font-weight:650; font-size:11px; overflow-wrap:anywhere; }}
-  .chip-detail {{ color:var(--muted); font-size:10px; }}
+  .chip-vm {{ font-weight:650; font-size:11px; color:var(--heading); overflow-wrap:anywhere; }}
+  .chip-detail {{ color:var(--muted); font-size:10px; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }}
   .empty-chip {{ border-left-color:var(--border); color:var(--muted); font-size:12px; }}
   .chip-row {{ display:flex; flex-wrap:wrap; gap:8px; }}
   .floating {{ margin-top:12px; }}
   .floating .chip {{ min-width:160px; }}
-  .memory {{ background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:14px; margin-bottom:12px; }}
+  .memory {{ background:var(--panel); border:1px solid var(--border); border-radius:14px; padding:14px; margin-bottom:12px; }}
   .memory-head {{ display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:10px; }}
-  .bar {{ height:14px; background:var(--panel2); border-radius:999px; overflow:hidden; }}
-  .bar .fill {{ height:100%; background:var(--info); border-radius:999px; }}
+  .bar {{ height:12px; background:var(--panel2); border-radius:999px; overflow:hidden; }}
+  .bar .fill {{ height:100%; background:#ffffff; border-radius:999px; }}
   .bar .fill.over {{ background:var(--critical); }}
-  .dot {{ display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:7px; }}
-  .sim-cards {{ display:grid; grid-template-columns:repeat(3,1fr); gap:12px; margin-bottom:12px; }}
-  .sim-card {{ background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:12px 14px; }}
-  .sim-card .num {{ font-size:24px; font-weight:700; line-height:1.1; }}
-  .sim-card .label {{ color:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:.08em; }}
+  .dot {{ display:inline-block; width:8px; height:8px; border-radius:2px; margin-right:7px; }}
+  .sim-cards {{ display:grid; grid-template-columns:repeat(3,1fr); gap:10px; margin-bottom:12px; }}
+  .sim-card {{ background:var(--panel); border:1px solid var(--border); border-radius:14px; padding:12px 14px; }}
+  .sim-card .num {{ font-size:24px; font-weight:700; line-height:1.1; font-variant-numeric:tabular-nums; color:var(--heading); }}
+  .sim-card .label {{ color:var(--muted); font-size:10.5px; font-weight:600; text-transform:uppercase; letter-spacing:.07em; margin-top:3px; }}
   .sim-card.bad .num {{ color:var(--critical); }}
   .sim-card.good .num {{ color:var(--ok); }}
-  .gantt {{ background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:12px 14px; }}
+  .gantt {{ background:var(--panel); border:1px solid var(--border); border-radius:14px; padding:13px 15px; }}
   .gantt-axis {{ display:flex; justify-content:space-between; color:var(--muted); font-size:11px;
-    margin:0 0 6px 96px; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }}
-  .gantt-row {{ display:flex; align-items:center; gap:10px; margin:9px 0; }}
-  .gantt-label {{ width:86px; flex:none; font-size:12px; color:var(--muted); }}
+    margin:0 0 7px 134px; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }}
+  .gantt-row {{ display:flex; align-items:center; gap:10px; margin:8px 0; }}
+  .gantt-label {{ width:124px; flex:none; font-size:12px; color:var(--muted); white-space:nowrap; display:flex; justify-content:space-between; align-items:center; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }}
   .gantt-label .badge {{ margin-left:4px; }}
   .gantt-track {{ flex:1; min-width:0; }}
   .gantt-track svg {{ display:block; width:100%; height:28px; }}
-  .legend {{ display:flex; flex-wrap:wrap; gap:14px; margin-top:10px; color:var(--muted); font-size:12px; }}
+  .legend {{ display:flex; flex-wrap:wrap; gap:14px; margin-top:10px; color:var(--muted); font-size:12px; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }}
   .legend span {{ display:inline-flex; align-items:center; gap:6px; }}
-  .miss-row td {{ background:rgba(248,81,73,.08); }}
+  .miss-row td {{ background:rgba(244,33,46,.08); }}
   .miss-row td:first-child {{ border-left:2px solid var(--critical); }}
   .sim-note {{ color:var(--muted); font-size:12px; margin-top:10px; line-height:1.5; }}
-  .callout {{ border-radius:10px; padding:12px 14px; margin:10px 0 14px; border:1px solid var(--border); }}
-  .callout.bad {{ border-color:rgba(248,81,73,.45); background:rgba(248,81,73,.08); }}
-  .callout.good {{ border-color:rgba(63,185,80,.4); background:rgba(63,185,80,.07); }}
-  .callout b {{ color:#e6edf3; }}
-  .verdict {{ border-radius:10px; padding:13px 15px; margin:0 0 16px; border:1px solid var(--border); }}
-  .verdict.bad {{ border-color:rgba(248,81,73,.5); background:rgba(248,81,73,.09); }}
-  .verdict.warn {{ border-color:rgba(210,153,34,.45); background:rgba(210,153,34,.08); }}
-  .verdict.good {{ border-color:rgba(63,185,80,.45); background:rgba(63,185,80,.08); }}
-  .verdict-row {{ display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:4px; color:#e6edf3; }}
+  .callout {{ border-radius:12px; padding:11px 14px; margin:10px 0 14px; border:1px solid var(--border); border-left-width:3px; background:var(--panel); }}
+  .callout.bad {{ border-color:rgba(244,33,46,.4); border-left-color:var(--critical); background:rgba(244,33,46,.07); }}
+  .callout.good {{ border-color:rgba(0,186,124,.38); border-left-color:var(--ok); background:rgba(0,186,124,.07); }}
+  .callout b {{ color:var(--heading); }}
+  .verdict {{ border-radius:14px; padding:13px 16px; margin:0 0 16px; border:1px solid var(--border); border-left-width:3px; background:var(--panel); }}
+  .verdict.bad {{ border-color:rgba(244,33,46,.45); border-left-color:var(--critical); background:rgba(244,33,46,.08); }}
+  .verdict.warn {{ border-color:rgba(245,158,11,.42); border-left-color:var(--warning); background:rgba(245,158,11,.07); }}
+  .verdict.good {{ border-color:rgba(0,186,124,.42); border-left-color:var(--ok); background:rgba(0,186,124,.07); }}
+  .verdict-row {{ display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:4px; color:var(--heading); }}
   .meta-pills {{ display:flex; flex-wrap:wrap; gap:8px; margin:0 0 10px; }}
   .slack-bad {{ color:var(--critical); font-weight:700; white-space:nowrap; }}
   .slack-ok {{ color:var(--ok); font-weight:600; white-space:nowrap; }}
   table.sim-table th, table.sim-table td {{ white-space:nowrap; padding:8px 8px; font-size:12px; }}
-  .topo-graph {{ background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:12px 14px; overflow-x:auto; }}
+  .topo-graph {{ background:var(--panel); border:1px solid var(--border); border-radius:14px; padding:13px 15px; overflow-x:auto; }}
   .topo-graph svg {{ display:block; width:100%; height:auto; min-width:680px; }}
   .mem-maps {{ display:flex; flex-direction:column; gap:10px; margin-top:14px; }}
-  .mem-map-card {{ background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:10px 14px; overflow-x:auto; }}
+  .mem-map-card {{ background:var(--panel); border:1px solid var(--border); border-radius:14px; padding:11px 14px; overflow-x:auto; }}
   .mem-map-head {{ display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:6px; }}
+  .mem-map-head strong {{ color:var(--heading); }}
   .mem-map-svg {{ display:block; width:100%; height:68px; min-width:640px; }}
   footer {{ margin-top:40px; color:var(--muted); font-size:12px; border-top:1px solid var(--border); padding-top:14px; }}
   @media (max-width:1000px) {{ .cpu-grid {{ grid-template-columns:repeat(4,minmax(0,1fr)); }} }}

@@ -329,4 +329,4 @@ Inline suppressions, `--ignore`, `@include`, shmem/peer/APS rules, and dryrun pa
 
 ## Static report screenshots
 
-`docs/report.png`, `docs/report-fixed.png`, `docs/report-affinity.png`, and `docs/thumbnail.png` were captured from the generated HTML report with headless Chromium. The thumbnail is a crop of the broken report's scheduling section showing 90% utilization, the 10 safety misses, and the safety-vm row with its 900 µs response time. `docs/interactive.png` was captured from the upgraded browser sandbox with the Re-prioritise preset selected (0 deadline misses, live lint panel showing QVM004 as a warning).
+`docs/report.png`, `docs/report-fixed.png`, `docs/report-affinity.png`, `docs/studio.png`, `docs/interactive.png`, `docs/architecture.png`, and `docs/thumbnail.png` were captured with headless Chromium using the unified high-contrast dark theme. `docs/thumbnail.png` combines the `3/3 PASS` vs `10/10 safety misses` verdict with the live Gantt from the broken mixed-criticality report; `docs/interactive.png` and `docs/studio.png` show the browser sandbox and local Python Studio workbench on `examples/mixed-criticality`.
