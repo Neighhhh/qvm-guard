@@ -14,6 +14,7 @@ Each file is a complete, syntactically valid VM configuration. `qvm dryrun` (or 
 - **QVM009** — the same host physical range (`0xfe200000–0xfe3fffff`) is passed to two VMs.
 - **QVM009** — the same host interrupt vector (57) is passed to two VMs.
 - **QVM028** — infotainment and cluster use the same file as an emulated vdev backend (a copying/coherency hazard, not hardware pass-through).
+- **QVM030** — safety and best-effort share pCPU 0 without distinct APS partitions.
 
 The combined run also emits a QVM003 warning because three vCPUs share a two-pCPU host, another system-level fact a single-file dry-run cannot see.
 
@@ -31,7 +32,7 @@ qvm-guard lint examples/dryrun-contrast \
   --root examples/dryrun-contrast
 ```
 
-The first loop exits `0`; the combined lint exits `2` with three critical findings and two warnings.
+The first loop exits `0`; the combined lint exits `2` with three critical findings and three warnings.
 
 The guest interrupt numbers intentionally differ (`57` vs `58`) but both map to host vector 57 with `=57`. Guest interrupt numbers are per-VM and are not a conflict by themselves; only the explicitly pinned host vector is. QVM Guard therefore does not flag two guests that happen to use guest IRQ 57 unless they collide on the host side.
 

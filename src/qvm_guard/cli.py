@@ -7,11 +7,19 @@ import sysconfig
 from pathlib import Path
 
 from . import __version__
+from .diff import build_diff, diff_exit_code, render_diff_text
+from .dryrun import load_dryrun_log, parse_dryrun_log
 from .fixer import write_fixed
-from .host import load_host, write_host_manifest
+from .host import load_host, parse_qnx_dump, write_host_manifest
 from .model import build_system
 from .report import render_json, render_text, write_report
-from .rules import exit_code, lint, summarize
+from .rules import (
+    apply_suppressions,
+    exit_code,
+    lint,
+    parse_ignore_rules,
+    summarize,
+)
 from .sarif import render_sarif
 from .simulation import (
     DEFAULT_RR_QUANTUM_US,
@@ -52,16 +60,46 @@ def _print_summary(findings) -> None:
     )
 
 
+def _lint_for_args(system, args):
+    findings = lint(system)
+    ignore = parse_ignore_rules(getattr(args, "ignore", None))
+    return apply_suppressions(system, findings, ignore)
+
+
+def _print_verdict_line(active, dryrun) -> str:
+    summary = summarize(active)
+    if summary["critical"] or summary["error"]:
+        static_label = "FAIL"
+        parts = []
+        if summary["critical"]:
+            parts.append(f"{summary['critical']} critical")
+        if summary["error"]:
+            parts.append(f"{summary['error']} error")
+        if summary["warning"]:
+            parts.append(f"{summary['warning']} warning")
+        static_detail = ", ".join(parts)
+    elif summary["warning"]:
+        static_label = "WARN"
+        static_detail = f"{summary['warning']} warning"
+    else:
+        static_label = "PASS"
+        static_detail = "0 critical, 0 error, 0 warning"
+    return (
+        f"Per-VM qvm dryrun: {dryrun.verdict()} | "
+        f"System-level QVM Guard: {static_label} ({static_detail})"
+    )
+
+
 def _cmd_lint(args) -> int:
     system = _build(args)
-    findings = lint(system)
+    active, suppressed = _lint_for_args(system, args)
     if args.format == "json":
-        print(render_json(system, findings))
+        print(render_json(system, active, suppressed))
     elif args.format == "sarif":
-        print(render_sarif(system, findings))
+        print(render_sarif(system, active, suppressed))
     else:
-        print(render_text(system, findings))
-    return exit_code(findings)
+        print(render_text(system, active, suppressed=suppressed))
+    return exit_code(active)
 
 
 def _build_simulation(
@@ -85,17 +123,24 @@ def _build_simulation(
 
 def _cmd_report(args) -> int:
     system = _build(args)
-    findings = lint(system)
+    findings, suppressed = _lint_for_args(system, args)
     simulation = _build_simulation(
         system,
         getattr(args, "workloads", None),
         getattr(args, "horizon_us", None),
         getattr(args, "rr_quantum_us", None),
     )
+    dryrun = None
+    if getattr(args, "qvm_dryrun_log", None):
+        dryrun = load_dryrun_log(Path(args.qvm_dryrun_log))
     output = Path(args.html)
-    write_report(output, system, findings, simulation)
+    write_report(output, system, findings, simulation, suppressed=suppressed, dryrun=dryrun)
     print(f"Wrote {output}")
     _print_summary(findings)
+    if suppressed:
+        print(f"Suppressed: {len(suppressed)}")
+    if dryrun is not None:
+        print(_print_verdict_line(findings, dryrun))
     if simulation is not None:
         print()
         print(render_simulation_text(simulation))
@@ -161,10 +206,107 @@ def _find_examples(scenario: str = "mixed") -> Path:
     )
 
 
+def _build_path_with_host(path_value: str, host, root_value: str | None):
+    files = _load_paths([path_value])
+    root = Path(root_value) if root_value else None
+    if root is None and Path(path_value).is_dir():
+        root = Path(path_value)
+    return build_system(files, host, root)
+
+
+def _diff_variant(args, side: str):
+    path_value = getattr(args, side)
+    host_value = getattr(args, f"{side}_host", None) or args.host
+    if host_value:
+        host = load_host(Path(host_value))
+    else:
+        candidate = Path(path_value) / "host.json"
+        host = load_host(candidate if candidate.is_file() else None)
+    root_value = getattr(args, f"{side}_root", None)
+    system = _build_path_with_host(path_value, host, root_value)
+    active, suppressed = _lint_for_args(system, args)
+
+    workloads_value = getattr(args, f"{side}_workloads", None) or args.workloads
+    if not workloads_value:
+        candidate = Path(path_value) / "workloads.json"
+        if candidate.is_file():
+            workloads_value = str(candidate)
+    simulation = None
+    if workloads_value:
+        simulation = _build_simulation(
+            system,
+            workloads_value,
+            getattr(args, "horizon_us", None),
+            getattr(args, "rr_quantum_us", None),
+        )
+    return system, active, suppressed, simulation
+
+
+def _cmd_diff(args) -> int:
+    before_system, before_findings, _, before_sim = _diff_variant(args, "before")
+    after_system, after_findings, _, after_sim = _diff_variant(args, "after")
+    report = build_diff(
+        before_system,
+        after_system,
+        before_findings,
+        after_findings,
+        before_sim,
+        after_sim,
+    )
+    if args.format == "json":
+        print(json.dumps(report.to_dict(), indent=2))
+    else:
+        print(render_diff_text(report))
+    return diff_exit_code(report)
+
+
+def _cmd_verify(args) -> int:
+    system = _build(args)
+    findings, suppressed = _lint_for_args(system, args)
+    if not getattr(args, "qvm_dryrun_log", None):
+        raise ValueError("--qvm-dryrun-log is required for verify")
+    dryrun = load_dryrun_log(Path(args.qvm_dryrun_log))
+    simulation = _build_simulation(
+        system,
+        getattr(args, "workloads", None),
+        getattr(args, "horizon_us", None),
+        getattr(args, "rr_quantum_us", None),
+    )
+    verdict = _print_verdict_line(findings, dryrun)
+    print("QVM Guard verification")
+    print(verdict)
+    print()
+    print(render_text(system, findings, suppressed=suppressed))
+    if simulation is not None:
+        print()
+        print(render_simulation_text(simulation))
+    if getattr(args, "html", None):
+        output = Path(args.html)
+        write_report(output, system, findings, simulation, suppressed=suppressed, dryrun=dryrun)
+        print()
+        print(f"Wrote {output}")
+    if not dryrun.ok:
+        return 2
+    return exit_code(findings)
+
+
 def _cmd_host(args) -> int:
-    host = write_host_manifest(Path(args.out))
+    if getattr(args, "from_qnx", None):
+        text = Path(args.from_qnx).read_text(encoding="utf-8", errors="replace")
+        host = parse_qnx_dump(
+            text,
+            name=args.name,
+            reserve_bytes=args.reserve_mib * 1024 * 1024,
+        )
+        write_host_manifest(Path(args.out), host)
+    else:
+        host = write_host_manifest(Path(args.out))
     print(f"Wrote host manifest: {args.out}")
-    print(f"Host: {host.name} | {host.pcpus} pCPUs | {host.memory_bytes} bytes RAM")
+    print(
+        f"Host: {host.name} | {host.pcpus} pCPUs | {host.memory_bytes} bytes RAM | "
+        f"arch: {host.arch or 'unknown'}"
+    )
+    print(f"Clusters: {len(host.clusters)} | asinfo entries: {len(host.asinfo)}")
     print("Review the clusters and add pass-through devices before linting real configs.")
     return 0
 
@@ -226,6 +368,13 @@ def build_parser() -> argparse.ArgumentParser:
     lint_parser.add_argument("--host", help="host resource manifest (JSON)")
     lint_parser.add_argument("--root", help="root directory for guest image checks")
     lint_parser.add_argument("--format", choices=("text", "json", "sarif"), default="text")
+    lint_parser.add_argument(
+        "--ignore",
+        action="append",
+        default=[],
+        metavar="RULE[,RULE...]",
+        help="suppress findings by rule id in this audit run (repeatable, for example QVM004)",
+    )
     lint_parser.set_defaults(func=_cmd_lint)
 
     report_parser = subparsers.add_parser("report", help="write a static HTML topology report")
@@ -240,6 +389,17 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=DEFAULT_RR_QUANTUM_US,
         help=f"round-robin timeslice in microseconds (default {DEFAULT_RR_QUANTUM_US})",
+    )
+    report_parser.add_argument(
+        "--qvm-dryrun-log",
+        help="qnx/validate-with-qvm.sh output to compare with static lint",
+    )
+    report_parser.add_argument(
+        "--ignore",
+        action="append",
+        default=[],
+        metavar="RULE[,RULE...]",
+        help="suppress findings by rule id (repeatable)",
     )
     report_parser.set_defaults(func=_cmd_report)
 
@@ -265,8 +425,78 @@ def build_parser() -> argparse.ArgumentParser:
     fix_parser.add_argument("--out", default="qvm-guard-fixed", help="output directory")
     fix_parser.set_defaults(func=_cmd_fix)
 
+    diff_parser = subparsers.add_parser(
+        "diff", help="compare two config trees and report new findings and deltas"
+    )
+    diff_parser.add_argument("before", help="before .qvmconf file or directory")
+    diff_parser.add_argument("after", help="after .qvmconf file or directory")
+    diff_parser.add_argument("--host", help="shared host manifest for both trees")
+    diff_parser.add_argument("--before-host", help="host manifest for the before tree")
+    diff_parser.add_argument("--after-host", help="host manifest for the after tree")
+    diff_parser.add_argument("--before-root", help="guest image root for the before tree")
+    diff_parser.add_argument("--after-root", help="guest image root for the after tree")
+    diff_parser.add_argument("--workloads", help="shared workload JSON for both trees")
+    diff_parser.add_argument("--before-workloads", help="workload JSON for the before tree")
+    diff_parser.add_argument("--after-workloads", help="workload JSON for the after tree")
+    diff_parser.add_argument("--horizon-us", type=int, help="override simulation horizon")
+    diff_parser.add_argument(
+        "--rr-quantum-us",
+        type=int,
+        default=DEFAULT_RR_QUANTUM_US,
+        help=f"round-robin timeslice in microseconds (default {DEFAULT_RR_QUANTUM_US})",
+    )
+    diff_parser.add_argument("--format", choices=("text", "json"), default="text")
+    diff_parser.add_argument(
+        "--ignore",
+        action="append",
+        default=[],
+        metavar="RULE[,RULE...]",
+        help="ignore rules in both trees (repeatable)",
+    )
+    diff_parser.set_defaults(func=_cmd_diff)
+
+    verify_parser = subparsers.add_parser(
+        "verify", help="combine static QVM Guard lint with a qvm dryrun log"
+    )
+    verify_parser.add_argument("paths", nargs="+", help=".qvmconf files or directories")
+    verify_parser.add_argument("--host", help="host resource manifest (JSON)")
+    verify_parser.add_argument("--root", help="root directory for guest image checks")
+    verify_parser.add_argument(
+        "--qvm-dryrun-log",
+        required=True,
+        help="output from qnx/validate-with-qvm.sh or a captured qvm dryrun log",
+    )
+    verify_parser.add_argument("--workloads", help="workload JSON for the scheduling what-if")
+    verify_parser.add_argument("--horizon-us", type=int, help="override the simulation horizon")
+    verify_parser.add_argument(
+        "--rr-quantum-us",
+        type=int,
+        default=DEFAULT_RR_QUANTUM_US,
+        help=f"round-robin timeslice in microseconds (default {DEFAULT_RR_QUANTUM_US})",
+    )
+    verify_parser.add_argument("--html", help="optional full HTML report output path")
+    verify_parser.add_argument(
+        "--ignore",
+        action="append",
+        default=[],
+        metavar="RULE[,RULE...]",
+        help="suppress findings by rule id (repeatable)",
+    )
+    verify_parser.set_defaults(func=_cmd_verify)
+
     host_parser = subparsers.add_parser("host", help="generate a starter host manifest")
     host_parser.add_argument("--out", default="host.json", help="output JSON path")
+    host_parser.add_argument(
+        "--from-qnx",
+        help="parse QNX pidin info/syspage=cluster/syspage=asinfo output from a file",
+    )
+    host_parser.add_argument("--name", help="override the host name parsed from the dump")
+    host_parser.add_argument(
+        "--reserve-mib",
+        type=int,
+        default=0,
+        help="host RAM reserve in MiB (default 0 for an introspected target)",
+    )
     host_parser.set_defaults(func=_cmd_host)
 
     demo_parser = subparsers.add_parser("demo", help="run a mixed-criticality demo")

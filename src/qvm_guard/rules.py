@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
 from .model import HypervisorSystem, PassLoc, VCPU, VDev, VM
+from .parser import Suppression
 from .util import format_bytes, sort_key, unique_preserve_order
 
 X86_ONLY_VDEVS = {
@@ -1084,6 +1086,274 @@ def rule_parse_errors(system: HypervisorSystem) -> list[Finding]:
     return findings
 
 
+
+
+def rule_aps_isolation(system: HypervisorSystem) -> list[Finding]:
+    """QVM030: shared pCPUs should not collapse safety and best-effort APS budgets."""
+    findings: list[Finding] = []
+    pinned: dict[int, list[tuple[VM, VCPU]]] = defaultdict(list)
+    for vm in system.vms:
+        for vcpu in vm.vcpus:
+            if not vcpu.pinned():
+                continue
+            for pcpu in vcpu.pcpus(system.host):
+                if 0 <= pcpu < system.host.pcpus:
+                    pinned[pcpu].append((vm, vcpu))
+
+    criticality = system.host.criticality
+    for pcpu in sorted(pinned):
+        entries = pinned[pcpu]
+        if len(entries) < 2:
+            continue
+        safety = [
+            (vm, vcpu)
+            for vm, vcpu in entries
+            if criticality.get(vm.name) == "safety"
+        ]
+        best_effort = [
+            (vm, vcpu)
+            for vm, vcpu in entries
+            if criticality.get(vm.name) != "safety"
+        ]
+        vm_names = ", ".join(sorted({vm.name for vm, _ in entries}))
+
+        if safety and best_effort:
+            missing = [
+                (vm, vcpu)
+                for vm, vcpu in entries
+                if not vcpu.partition
+            ]
+            if missing:
+                description = ", ".join(_vcpu_description(vm, vcpu) for vm, vcpu in missing)
+                first_vm, first_vcpu = missing[0]
+                findings.append(
+                    Finding(
+                        "QVM030",
+                        "warning",
+                        f"pCPU {pcpu} shares safety and best-effort vCPUs without explicit APS "
+                        f"partitions for: {description}. A vCPU without 'partition' inherits "
+                        "the qvm process startup partition, so APS cannot isolate the budgets.",
+                        file=str(first_vm.source),
+                        line=first_vcpu.line,
+                        vm=vm_names,
+                        fix="Assign distinct 'partition' names to the shared safety and best-effort "
+                        "vCPUs on a host that implements APS, or isolate them on separate pCPUs.",
+                    )
+                )
+
+            safety_parts: dict[str, list[tuple[VM, VCPU]]] = defaultdict(list)
+            best_parts: dict[str, list[tuple[VM, VCPU]]] = defaultdict(list)
+            for vm, vcpu in safety:
+                if vcpu.partition:
+                    safety_parts[vcpu.partition].append((vm, vcpu))
+            for vm, vcpu in best_effort:
+                if vcpu.partition:
+                    best_parts[vcpu.partition].append((vm, vcpu))
+            for partition in sorted(set(safety_parts) & set(best_parts)):
+                owners = safety_parts[partition] + best_parts[partition]
+                description = ", ".join(_vcpu_description(vm, vcpu) for vm, vcpu in owners)
+                first_vm, first_vcpu = owners[0]
+                findings.append(
+                    Finding(
+                        "QVM030",
+                        "error",
+                        f"pCPU {pcpu}: safety and best-effort vCPUs share APS partition "
+                        f"{partition!r} ({description}). They compete for the same APS budget.",
+                        file=str(first_vm.source),
+                        line=first_vcpu.line,
+                        vm=vm_names,
+                        fix="Give the safety and best-effort vCPUs distinct APS partition names.",
+                    )
+                )
+            continue
+
+        # Without a safety classification, still surface a same-name partition
+        # collision between multiple VMs sharing one pCPU.
+        partitions: dict[str, list[tuple[VM, VCPU]]] = defaultdict(list)
+        for vm, vcpu in entries:
+            if vcpu.partition:
+                partitions[vcpu.partition].append((vm, vcpu))
+        for partition, owners in sorted(partitions.items()):
+            owner_vms = {vm.name for vm, _ in owners}
+            if len(owners) > 1 and len(owner_vms) > 1:
+                description = ", ".join(_vcpu_description(vm, vcpu) for vm, vcpu in owners)
+                first_vm, first_vcpu = owners[0]
+                findings.append(
+                    Finding(
+                        "QVM030",
+                        "warning",
+                        f"pCPU {pcpu}: APS partition name {partition!r} is used by vCPUs from "
+                        f"multiple VMs ({description}); they share one APS budget.",
+                        file=str(first_vm.source),
+                        line=first_vcpu.line,
+                        vm=vm_names,
+                        fix="Use distinct APS partition names per workload class sharing a pCPU.",
+                    )
+                )
+    return findings
+
+
+def rule_peer_topology(system: HypervisorSystem) -> list[Finding]:
+    """QVM031: validate virtio-net peer endpoints and shmem restriction lists."""
+    findings: list[Finding] = []
+    endpoints: dict[str, tuple[VM, VDev]] = {}
+    for vm in system.vms:
+        for vdev in vm.vdevs:
+            if vdev.type == "virtio-net" and vdev.name:
+                endpoints[f"/dev/qvm/{vm.name}/{vdev.name}"] = (vm, vdev)
+
+    # Group host-side /dev/vdevpeers peers; they are point-to-point.
+    host_peer_users: dict[str, list[tuple[VM, VDev]]] = defaultdict(list)
+    inbound: dict[str, list[tuple[VM, VDev]]] = defaultdict(list)
+    criticality = system.host.criticality
+
+    for vm in system.vms:
+        for vdev in vm.vdevs:
+            if vdev.type == "shmem":
+                if vdev.shmem_allow and vdev.shmem_deny:
+                    findings.append(
+                        Finding(
+                            "QVM031",
+                            "error",
+                            f"{vm.name}: vdev {vdev.display_name} mixes shmem 'allow' and 'deny' "
+                            "restrictions. QNX adds an implicit deny * with allow and allow * with "
+                            "deny, making the resulting policy ambiguous.",
+                            file=str(vdev.source),
+                            line=vdev.line,
+                            vm=vm.name,
+                            fix="Use either allow patterns or deny patterns in one vdev shmem block.",
+                        )
+                    )
+            if vdev.type != "virtio-net" or not vdev.peer:
+                continue
+            peer = vdev.peer.strip()
+            if not peer.startswith("/dev/qvm/"):
+                host_peer_users[peer].append((vm, vdev))
+                continue
+
+            inbound[peer].append((vm, vdev))
+            target = endpoints.get(peer)
+            if target is None:
+                findings.append(
+                    Finding(
+                        "QVM031",
+                        "error",
+                        f"{vm.name}: virtio-net vdev {vdev.display_name} has peer {peer!r}, "
+                        "which does not resolve to a virtio-net vdev with a matching system name "
+                        "and name option.",
+                        file=str(vdev.source),
+                        line=vdev.line,
+                        vm=vm.name,
+                        fix="Set 'name' on both virtio-net vdevs and point peer at "
+                        "/dev/qvm/<system-name>/<vdev-name>.",
+                    )
+                )
+                continue
+
+            target_vm, target_vdev = target
+            if target_vm is vm and target_vdev is vdev:
+                findings.append(
+                    Finding(
+                        "QVM031",
+                        "error",
+                        f"{vm.name}: virtio-net vdev {vdev.display_name} peers to itself ({peer}).",
+                        file=str(vdev.source),
+                        line=vdev.line,
+                        vm=vm.name,
+                        fix="Peer the vdev to a virtio-net vdev in the other VM.",
+                    )
+                )
+                continue
+
+            if not vdev.name:
+                findings.append(
+                    Finding(
+                        "QVM031",
+                        "error",
+                        f"{vm.name}: virtio-net vdev {vdev.display_name} uses a guest-to-guest "
+                        "peer but has no 'name' option, so its own peer endpoint cannot exist.",
+                        file=str(vdev.source),
+                        line=vdev.line,
+                        vm=vm.name,
+                        fix="Add a unique 'name' to this virtio-net vdev.",
+                    )
+                )
+            else:
+                source_path = f"/dev/qvm/{vm.name}/{vdev.name}"
+                expected = source_path
+                if target_vdev.peer != expected:
+                    actual = target_vdev.peer or "no peer"
+                    findings.append(
+                        Finding(
+                            "QVM031",
+                            "warning",
+                            f"{vm.name}: virtio-net peer {peer!r} is one-sided; {target_vm.name}/"
+                            f"{target_vdev.display_name} has {actual!r} instead of {expected!r}. "
+                            "The point-to-point link has only one configured VM endpoint.",
+                            file=str(vdev.source),
+                            line=vdev.line,
+                            vm=f"{vm.name}, {target_vm.name}",
+                            fix=f"Set 'peer {source_path}' on {target_vm.name}/"
+                            f"{target_vdev.display_name}, or point this side at a host vdevpeer.",
+                        )
+                    )
+
+            source_crit = criticality.get(vm.name)
+            target_crit = criticality.get(target_vm.name)
+            if {source_crit, target_crit} == {"safety", "best-effort"}:
+                findings.append(
+                    Finding(
+                        "QVM031",
+                        "warning",
+                        f"Cross-criticality virtio-net peer between safety VM {vm.name} and "
+                        f"best-effort VM {target_vm.name} ({vdev.display_name} -> "
+                        f"{target_vdev.display_name}). A compromised best-effort guest can reach "
+                        "the safety VM's network stack.",
+                        file=str(vdev.source),
+                        line=vdev.line,
+                        vm=f"{vm.name}, {target_vm.name}",
+                        fix="Terminate the best-effort link at the host, or document the safety "
+                        "case for the guest-to-guest peer.",
+                    )
+                )
+
+    for peer, users in sorted(host_peer_users.items()):
+        user_vms = sorted({vm.name for vm, _ in users})
+        if len(user_vms) > 1:
+            first_vm, first_vdev = users[0]
+            description = ", ".join(f"{vm.name}/{vdev.display_name}" for vm, vdev in users)
+            findings.append(
+                Finding(
+                    "QVM031",
+                    "error",
+                    f"Host peer {peer!r} is referenced by {len(user_vms)} VMs ({description}). "
+                    "A vdevpeer is a point-to-point link and cannot connect more than two endpoints.",
+                    file=str(first_vdev.source),
+                    line=first_vdev.line,
+                    vm=", ".join(user_vms),
+                    fix="Give each VM its own /dev/vdevpeers/<name> peer path.",
+                )
+            )
+
+    for peer, users in sorted(inbound.items()):
+        if len(users) > 1:
+            first_vm, first_vdev = users[0]
+            description = ", ".join(f"{vm.name}/{vdev.display_name}" for vm, vdev in users)
+            findings.append(
+                Finding(
+                    "QVM031",
+                    "error",
+                    f"Peer endpoint {peer!r} has {len(users)} inbound links ({description}); a "
+                    "virtio-net peer is point-to-point.",
+                    file=str(first_vdev.source),
+                    line=first_vdev.line,
+                    vm=", ".join(sorted({vm.name for vm, _ in users})),
+                    fix="Create one peer vdev pair per independent network link.",
+                )
+            )
+    return findings
+
+
 RULES = (
     rule_system_present,
     rule_memory_before_load,
@@ -1112,6 +1382,8 @@ RULES = (
     rule_arch_vdev_mismatch,
     rule_malformed_values,
     rule_parse_errors,
+    rule_aps_isolation,
+    rule_peer_topology,
 )
 
 
@@ -1137,3 +1409,87 @@ def exit_code(findings: list[Finding]) -> int:
     if summary["warning"]:
         return 1
     return 0
+
+@dataclass
+class SuppressedFinding:
+    finding: Finding
+    reason: str
+    source: str
+
+    def to_dict(self) -> dict:
+        payload = self.finding.to_dict()
+        payload["suppressed"] = True
+        payload["suppression_reason"] = self.reason
+        payload["suppression_source"] = self.source
+        return payload
+
+
+def parse_ignore_rules(values: list[str] | tuple[str, ...] | None) -> set[str]:
+    rules: set[str] = set()
+    for value in values or []:
+        for part in re.split(r"[,\s]+", value.strip()):
+            if not part:
+                continue
+            upper = part.upper()
+            if upper == "ALL" or re.fullmatch(r"QVM\d{3}", upper):
+                rules.add(upper)
+                continue
+            raise ValueError(
+                f"invalid --ignore rule {part!r}; expected QVMnnn, comma-separated rules, or all"
+            )
+    return rules
+
+
+def apply_suppressions(
+    system: HypervisorSystem,
+    findings: list[Finding],
+    ignore_rules: set[str] | tuple[str, ...] | list[str] | None = None,
+) -> tuple[list[Finding], list[SuppressedFinding]]:
+    """Filter findings using inline comments and CLI-level ignores."""
+    ignore = (
+        parse_ignore_rules(list(ignore_rules))
+        if ignore_rules and not isinstance(ignore_rules, set)
+        else set(ignore_rules or ())
+    )
+    inline: dict[Path, dict[int, list[Suppression]]] = defaultdict(lambda: defaultdict(list))
+    for parsed in system.parsed_files:
+        for suppression in parsed.suppressions:
+            try:
+                key = suppression.path.resolve()
+            except OSError:
+                key = suppression.path
+            inline[key][suppression.target_line].append(suppression)
+
+    active: list[Finding] = []
+    suppressed: list[SuppressedFinding] = []
+    for finding in findings:
+        rule_id = finding.rule_id.upper()
+        matched: Suppression | None = None
+        if finding.file and finding.line:
+            try:
+                file_key = Path(finding.file).resolve()
+            except OSError:
+                file_key = Path(finding.file)
+            for suppression in inline.get(file_key, {}).get(finding.line, []):
+                if rule_id in suppression.rules or "ALL" in suppression.rules:
+                    matched = suppression
+                    break
+        if matched is not None:
+            suppressed.append(
+                SuppressedFinding(
+                    finding=finding,
+                    reason=matched.reason,
+                    source=f"inline {matched.path}:{matched.line}",
+                )
+            )
+        elif rule_id in ignore or "ALL" in ignore:
+            suppressed.append(
+                SuppressedFinding(
+                    finding=finding,
+                    reason="ignored by --ignore",
+                    source="--ignore",
+                )
+            )
+        else:
+            active.append(finding)
+    return active, suppressed

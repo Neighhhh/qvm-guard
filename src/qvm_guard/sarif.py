@@ -6,7 +6,7 @@ from pathlib import Path
 
 from . import __version__
 from .model import HypervisorSystem
-from .rules import Finding
+from .rules import Finding, SuppressedFinding
 
 RULE_TITLES = {
     "QVM001": "system entry must be present and first",
@@ -38,6 +38,8 @@ RULE_TITLES = {
     "QVM027": "malformed numeric value",
     "QVM028": "shared host backing file for emulated vdevs",
     "QVM029": "guest memory overlaps a vdev, pass-through mapping, or the x86 LAPIC",
+    "QVM030": "APS partition isolation is missing or collides on a shared pCPU",
+    "QVM031": "invalid virtio-net peer topology or shmem restriction list",
 }
 
 SARIF_LEVEL = {
@@ -58,7 +60,11 @@ def _artifact_uri(file: str | None) -> str:
         return path.as_posix()
 
 
-def render_sarif(system: HypervisorSystem, findings: list[Finding]) -> str:
+def render_sarif(
+    system: HypervisorSystem,
+    findings: list[Finding],
+    suppressed: list[SuppressedFinding] | None = None,
+) -> str:
     help_uri = os.environ.get("QVM_GUARD_HELP_URI")
     rules = []
     for rule_id, title in RULE_TITLES.items():
@@ -89,6 +95,35 @@ def render_sarif(system: HypervisorSystem, findings: list[Finding]) -> str:
                 "properties": {
                     "severity": finding.severity,
                     "vm": finding.vm,
+                },
+            }
+        )
+
+    for item in suppressed or []:
+        finding = item.finding
+        location = {
+            "physicalLocation": {
+                "artifactLocation": {"uri": _artifact_uri(finding.file)},
+                "region": {"startLine": finding.line or 1, "startColumn": 1},
+            }
+        }
+        results.append(
+            {
+                "ruleId": finding.rule_id,
+                "ruleIndex": rule_index.get(finding.rule_id, 0),
+                "level": SARIF_LEVEL.get(finding.severity, "note"),
+                "message": {"text": finding.message},
+                "locations": [location],
+                "suppressions": [
+                    {
+                        "kind": "external",
+                        "justification": f"{item.reason} ({item.source})",
+                    }
+                ],
+                "properties": {
+                    "severity": finding.severity,
+                    "vm": finding.vm,
+                    "suppressed": True,
                 },
             }
         )

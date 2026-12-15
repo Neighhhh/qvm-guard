@@ -14,3 +14,6 @@ qvm-guard-report.html
 *.qvmconf.bak
 
 docs/report*.html
+lab/
+affinity-fixed/
+dryrun-contrast.sarif

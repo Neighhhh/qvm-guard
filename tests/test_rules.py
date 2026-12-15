@@ -28,6 +28,7 @@ class RuleTests(unittest.TestCase):
         self.assertIn("QVM004", self.by_rule)
         self.assertIn("QVM008", self.by_rule)
         self.assertIn("QVM028", self.by_rule)
+        self.assertIn("QVM030", self.by_rule)
         self.assertNotIn("QVM013", self.by_rule)
 
     def test_vcpu_conflict_is_critical(self) -> None:
@@ -49,7 +50,7 @@ class RuleTests(unittest.TestCase):
         summary = summarize(self.findings)
         self.assertEqual(summary["critical"], 1)
         self.assertEqual(summary["error"], 1)
-        self.assertEqual(summary["warning"], 1)
+        self.assertEqual(summary["warning"], 2)
 
     def test_report_marks_the_critical_pcpu(self) -> None:
         report = render_html(self.system, self.findings)

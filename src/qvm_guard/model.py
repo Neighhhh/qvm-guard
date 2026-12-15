@@ -64,6 +64,17 @@ class MemoryRegion:
 
 
 @dataclass
+class ShmemCreate:
+    name: str
+    size: int | None
+    mode: str | None
+    gid: str | None
+    raw: str
+    source: Path
+    line: int
+
+
+@dataclass
 class VDev:
     type: str
     name: str | None
@@ -76,6 +87,9 @@ class VDev:
     source: Path
     line: int
     directives: list[Directive] = field(default_factory=list)
+    shmem_creates: list[ShmemCreate] = field(default_factory=list)
+    shmem_allow: list[str] = field(default_factory=list)
+    shmem_deny: list[str] = field(default_factory=list)
 
     @property
     def display_name(self) -> str:
@@ -389,6 +403,9 @@ def _build_vdev(vm: VM, index: str, vdev_directive: Directive | None, subdirecti
     intr: str | None = None
     hostdev: str | None = None
     peer: str | None = None
+    shmem_creates: list[ShmemCreate] = []
+    shmem_allow: list[str] = []
+    shmem_deny: list[str] = []
 
     for directive in subdirectives:
         if directive.option == "name":
@@ -402,6 +419,30 @@ def _build_vdev(vm: VM, index: str, vdev_directive: Directive | None, subdirecti
             hostdev = directive.args[0] if directive.args else None
         elif directive.option == "peer":
             peer = directive.args[0] if directive.args else None
+        elif directive.option == "create" and directive.args:
+            raw = " ".join(directive.args)
+            parts = [part.strip() for part in raw.split(",")]
+            size = None
+            if len(parts) >= 2:
+                try:
+                    size = parse_length(parts[1])
+                except ValueError:
+                    size = None
+            shmem_creates.append(
+                ShmemCreate(
+                    name=parts[0] if parts and parts[0] else raw,
+                    size=size,
+                    mode=parts[2] if len(parts) >= 3 and parts[2] else None,
+                    gid=parts[3] if len(parts) >= 4 and parts[3] else None,
+                    raw=raw,
+                    source=directive.file,
+                    line=directive.line,
+                )
+            )
+        elif directive.option == "allow" and directive.args:
+            shmem_allow.append(" ".join(directive.args))
+        elif directive.option == "deny" and directive.args:
+            shmem_deny.append(" ".join(directive.args))
 
     loc, normalized_loc_raw = _parse_loc(loc_raw)
     if (
@@ -424,6 +465,9 @@ def _build_vdev(vm: VM, index: str, vdev_directive: Directive | None, subdirecti
         source=source,
         line=line,
         directives=subdirectives,
+        shmem_creates=shmem_creates,
+        shmem_allow=shmem_allow,
+        shmem_deny=shmem_deny,
     )
 
 

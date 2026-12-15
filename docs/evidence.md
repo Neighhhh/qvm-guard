@@ -9,11 +9,15 @@ QVM Guard is a host-side tool that reads and validates QNX Hypervisor 8.0 `.qvmc
 | `system <name>` must be first | QVM001 | [VM configuration syntax](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/config/qvm_syntax.html) |
 | `ram` / `rom` before components that use memory | QVM002 | [Exceptions](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/config/qvm_syntax.html) |
 | `cpu` creates a vCPU; `cluster` / `runmask` pins it | model + QVM004, QVM005 | [`cpu` option](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/vm/cpu.html) |
-| `sched priority [r\|f\|o]` and sporadic form | QVM006 + simulator policy | [`cpu` option](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/vm/cpu.html) |
-| vCPUs sharing one pCPU | QVM004 | [vCPUs and hypervisor performance](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/perform/vcpu.html) |
+| `sched priority [r\|f\|o]` and sporadic form | QVM006 + simulator policy (default RR, configurable quantum; `f` FIFO, `o` RR) | [`cpu` option](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/vm/cpu.html) |
+| `partition <name>` (APS) | parsed on vCPUs + QVM030 | [`cpu` option](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/vm/cpu.html) |
+| vCPUs sharing one pCPU | QVM004, QVM030 | [vCPUs and hypervisor performance](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/perform/vcpu.html) |
 | `ram [start,]length`, `rom`, `reserve loc` | QVM007, QVM008 | [`ram` option](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/vm/ram.html) |
 | `load` copies an image into guest memory | QVM002, QVM013 | [VM configuration file example](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/config/qvm_file.html) |
-| `vdev <type>` with `loc`, `intr`, `name`, `hostdev`, `peer` | model + QVM011, QVM012, QVM014 | [Virtual devices](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/virt/vdevs.html) |
+| `vdev <type>` with `loc`, `intr`, `name`, `hostdev`, `peer` | model + QVM011, QVM012, QVM014 + QVM031 peer topology | [Virtual devices](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/virt/vdevs.html) |
+| `vdev shmem` `create` / `allow` / `deny` | parsed + QVM031 (rejects ambiguous allow+deny mix); reported in HTML/JSON | [`vdev shmem`](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/vdev_ref/vdev_shmem.html) |
+| `vdev virtio-net` `peer` | parsed + QVM031 (dangling, one-sided, >2 endpoints, safety↔best-effort warning) | [`vdev virtio-net`](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/vdev_ref/vdev_virtio-net.html), [guest-to-guest](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/network/guest2guest.html) |
+| `@file` config fragments | expanded relative to the including file, recursive with cycle detection | QNX configuration file conventions |
 | `[blob_type] pass [loc …] [intr …]` | model + QVM009, QVM010 | [Pass-through devices](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/vm/pass.html) |
 | `pass loc mem:region,length,attrs[=host]` | host-range overlap model | [Pass-through devices](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/vm/pass.html) |
 | `pass loc pci:…` | host PCI function ownership | [Pass-through devices](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/vm/pass.html) |
@@ -68,6 +72,25 @@ Memory-mapped `mem:` ranges and x86 `io:` port ranges are tracked separately; ov
 ### QVM028 — shared emulated-vdev backing file
 
 `vdev virtio-blk hostdev /dev/hd1t178` is an **emulated** block device whose backend is a host file or block device. It is not hardware pass-through. Two VMs can point at the same path, but concurrent writes can corrupt it. QVM028 is a warning, not a false “passthrough” critical. If every owner uses the read-only form `<path`, the warning is suppressed. QVM010 covers the same resource being used twice inside one VM.
+
+### QVM029 — guest memory vs vdev/pass mappings and x86 LAPIC
+
+`qvm dryrun` caught the original synthetic memory maps: placing guest RAM at `0x80000000,2G` covers `0xfee00000`, the x86 LAPIC page, and covered an IOAPIC `loc 0xf8000000`. QVM007 only compared memory regions against each other and QVM011 only compared vdev locations against each other, so QVM Guard missed the cross-category collision. QVM029 now flags any vdev `loc` or `pass` guest mapping that overlaps guest RAM/ROM, and on x86_64 flags RAM/ROM overlapping the LAPIC page `0xfee00000-0xfee00fff`. The example scenarios use split x86_64 maps (low RAM below `0xc0000000` plus high RAM at `0x100000000`) so the LAPIC/IOAPIC pages stay free. Legacy `8259` vdevs at low I/O-port addresses (`0x20`, `0xa0`) are exempt.
+
+### QVM030 — APS partition isolation on shared pCPUs
+
+QNX Hypervisor's `cpu ... partition <name>` places the vCPU thread in a host APS partition; without it the thread inherits the qvm process's startup partition. QVM030 is warning when safety and best-effort vCPUs share a pCPU and at least one lacks an explicit partition (APS cannot isolate budgets), error when safety and best-effort share the same partition name on a shared pCPU, and warning when multiple VMs on one pCPU reuse the same explicit partition name without a safety classification. Distinct explicit partitions clear the rule. (QNX 8.0 targets may not implement APS; the rule is about configuration isolation and is worded accordingly.)
+
+### QVM031 — virtual network peers, shmem restrictions, and host/guest endpoints
+
+QNX guest-to-guest networking exposes each named `virtio-net` vdev at `/dev/qvm/<system>/<name>`; each side points `peer` at the other full path. Host `vdevpeer` links (`/dev/vdevpeers/...`) are point-to-point between one guest and the host stack. QVM031 reports:
+
+- error when a `/dev/qvm/...` peer does not resolve to a named virtio-net in the matching VM, or points to itself;
+- error when a guest-to-guest vdev has no `name` (its endpoint cannot exist);
+- warning when a link is one-sided (the target does not point back to the source endpoint), which is a dangling peer with only one configured VM endpoint;
+- error when more than one VM references the same host `/dev/vdevpeers/...` path or more than one link targets the same endpoint (point-to-point violation);
+- warning for a peer crossing safety and best-effort criticality;
+- error when one `vdev shmem` mixes `allow` and `deny`, because QNX implicitly adds `deny *` with `allow` and `allow *` with `deny`.
 
 ### QVM001/QVM002 — ordering rules
 
@@ -141,13 +164,14 @@ Relevant QNX documentation:
 - QVM009 — the same host physical range is passed to two VMs.
 - QVM009 — the same explicit host interrupt vector (57) is passed to two VMs.
 - QVM028 — infotainment and cluster share a writable vdev backing path.
+- QVM030 — safety and best-effort share pCPU 0 without APS partitions.
 - QVM003 — three vCPUs on a two-pCPU host.
 
-This is the system-level gap QVM Guard fills. The optional `qnx/validate-with-qvm.sh` can capture the per-VM `dryrun` half on a QNX host; QVM Guard provides the cross-VM half.
+This is the system-level gap QVM Guard fills. The optional `qnx/validate-with-qvm.sh` can capture the per-VM `dryrun` half on a QNX host; QVM Guard provides the cross-VM half, and `qvm-guard verify --qvm-dryrun-log ...` renders both verdicts side by side.
 
 ## Verification
 
-- 77 unit tests, including a 1-to-1 failing/passing fixture matrix for all 29 rules and affinity/migration scenarios.
+- 93 unit tests, including a 1-to-1 failing/passing fixture matrix for all 31 rules and affinity/migration scenarios.
 - QNX's documented VM configuration example is parsed with zero critical/error/warning findings.
 - Fuzzing: 1,000,000 parser inputs and 10,000 model inputs, 0 crashes (fixed seed).
 - SARIF 2.1.0 output for GitHub Code Scanning.
@@ -180,6 +204,7 @@ Expected findings:
 | QVM004 | critical | pCPU 0 is shared by three vCPUs; best-effort vCPUs outrank safety |
 | QVM008 | error | 2 GiB + 14 GiB + ~1 GiB > 15 GiB budget (16 GiB host − 1 GiB reserve) |
 | QVM028 | warning | `/dev/hd1t178` backs emulated vdevs in two VMs |
+| QVM030 | warning | safety and best-effort share pCPU 0 without distinct APS partitions |
 
 With `workloads.json`, pCPU 0 must supply 200 + 350 + 350 = 900 µs per 1 ms period — 90%, not 110%. The best-effort infotainment vCPUs (priorities 12/11) run before `safety-vm/vCPU0` (priority 10); safety runs from 700 to 900 µs and misses its 500 µs deadline on all 10 jobs. The jobs are late, not unfinished. The fixed placement reports zero deadline misses.
 

@@ -215,19 +215,27 @@ def load_workloads(path: Path, system: HypervisorSystem) -> tuple[list[Workload]
     return workloads, horizon_us
 
 
-def _append_segment(segments: list[Segment], pcpu: int, time: int, workload: Workload) -> None:
+def _append_segment(
+    segments: list[Segment],
+    last_by_pcpu: dict[int, Segment],
+    pcpu: int,
+    time: int,
+    workload: Workload,
+) -> None:
+    last = last_by_pcpu.get(pcpu)
     if (
-        segments
-        and segments[-1].pcpu == pcpu
-        and segments[-1].vm == workload.vm
-        and segments[-1].vcpu == workload.vcpu
-        and segments[-1].end == time
+        last is not None
+        and last.vm == workload.vm
+        and last.vcpu == workload.vcpu
+        and last.end == time
     ):
-        segments[-1].end = time + 1
+        last.end = time + 1
     else:
-        segments.append(
-            Segment(pcpu=pcpu, start=time, end=time + 1, vm=workload.vm, vcpu=workload.vcpu)
+        segment = Segment(
+            pcpu=pcpu, start=time, end=time + 1, vm=workload.vm, vcpu=workload.vcpu
         )
+        segments.append(segment)
+        last_by_pcpu[pcpu] = segment
 
 
 def _is_rr(policy: str | None) -> bool:
@@ -266,6 +274,7 @@ def simulate(
             release += workload.period_us
 
     segments: list[Segment] = []
+    last_segments: dict[int, Segment] = {}
     time = 0
     while time < horizon_us:
         for job in jobs:
@@ -319,7 +328,7 @@ def simulate(
             free_pcpus.remove(pcpu)
             busy_vcpus.add(vcpu_key)
 
-            _append_segment(segments, pcpu, time, job.workload)
+            _append_segment(segments, last_segments, pcpu, time, job.workload)
             job.remaining -= 1
             job.last_pcpu = pcpu
             job.last_run = time

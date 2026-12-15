@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import __version__
 from .model import HypervisorSystem, VCPU, VM
-from .rules import Finding, summarize
+from .rules import Finding, SuppressedFinding, summarize
 from .simulation import SimulationResult
 from .util import format_bytes, severity_label
 
@@ -36,7 +36,12 @@ def _paint(text: str, color: str, enabled: bool) -> str:
     return f"{_ANSI.get(color, '')}{text}{_ANSI['reset']}"
 
 
-def render_text(system: HypervisorSystem, findings: list[Finding], stream=sys.stdout) -> str:
+def render_text(
+    system: HypervisorSystem,
+    findings: list[Finding],
+    stream=sys.stdout,
+    suppressed: list[SuppressedFinding] | None = None,
+) -> str:
     color = _use_color(stream)
     lines: list[str] = []
     host = system.host
@@ -71,6 +76,23 @@ def render_text(system: HypervisorSystem, findings: list[Finding], stream=sys.st
             if finding.fix:
                 lines.append(f"          {_paint('fix:', 'dim', color)} {finding.fix}")
 
+    if suppressed:
+        lines.append("")
+        lines.append(f"Suppressed findings ({len(suppressed)}, not failing):")
+        for item in suppressed:
+            finding = item.finding
+            location = ""
+            if finding.file:
+                location = f" ({finding.file}"
+                if finding.line:
+                    location += f":{finding.line}"
+                location += ")"
+            lines.append(
+                f"{_paint('SUPPRESSED', 'dim', color)} {finding.rule_id}  "
+                f"{finding.message}{location}"
+            )
+            lines.append(f"          reason: {item.reason} [{item.source}]")
+
     summary = summarize(findings)
     lines.append("")
     lines.append(
@@ -78,6 +100,8 @@ def render_text(system: HypervisorSystem, findings: list[Finding], stream=sys.st
         f"{summary['critical']} critical, {summary['error']} error, "
         f"{summary['warning']} warning, {summary['info']} info"
     )
+    if suppressed:
+        lines.append(f"Suppressed: {len(suppressed)}")
     return "\n".join(lines)
 
 
@@ -95,6 +119,7 @@ def _vm_to_dict(vm: VM, host) -> dict:
                 "runmask": vcpu.runmask,
                 "priority": vcpu.priority,
                 "policy": vcpu.policy,
+                "partition": vcpu.partition,
                 "pcpus": sorted(vcpu.pcpus(host)),
                 "pinned": vcpu.pinned(),
             }
@@ -120,6 +145,18 @@ def _vm_to_dict(vm: VM, host) -> dict:
                 "intr": vdev.intr,
                 "hostdev": vdev.hostdev,
                 "peer": vdev.peer,
+                "shmem_creates": [
+                    {
+                        "name": item.name,
+                        "size": item.size,
+                        "mode": item.mode,
+                        "gid": item.gid,
+                        "raw": item.raw,
+                    }
+                    for item in vdev.shmem_creates
+                ],
+                "shmem_allow": vdev.shmem_allow,
+                "shmem_deny": vdev.shmem_deny,
             }
             for vdev in vm.vdevs
         ],
@@ -146,7 +183,11 @@ def _vm_to_dict(vm: VM, host) -> dict:
     }
 
 
-def render_json(system: HypervisorSystem, findings: list[Finding]) -> str:
+def render_json(
+    system: HypervisorSystem,
+    findings: list[Finding],
+    suppressed: list[SuppressedFinding] | None = None,
+) -> str:
     summary = summarize(findings)
     payload = {
         "tool": "qvm-guard",
@@ -167,6 +208,7 @@ def render_json(system: HypervisorSystem, findings: list[Finding]) -> str:
         },
         "vms": [_vm_to_dict(vm, system.host) for vm in system.vms],
         "findings": [finding.to_dict() for finding in findings],
+        "suppressed_findings": [item.to_dict() for item in (suppressed or [])],
         "summary": summary,
         "exit_code": 2 if summary["critical"] or summary["error"] else (1 if summary["warning"] else 0),
     }
@@ -633,10 +675,148 @@ def _render_simulation(system: HypervisorSystem, simulation: SimulationResult | 
     """
 
 
+def _render_suppressed(suppressed: list[SuppressedFinding]) -> str:
+    if not suppressed:
+        return ""
+    rows: list[str] = []
+    for item in suppressed:
+        finding = item.finding
+        location = ""
+        if finding.file:
+            location = f"{_e(Path(finding.file).name)}"
+            if finding.line:
+                location += f":{_e(finding.line)}"
+        rows.append(
+            f"""
+            <tr>
+              <td><span class="badge muted">SUPPRESSED</span></td>
+              <td class="rule">{_e(finding.rule_id)}</td>
+              <td>{_e(finding.message)}</td>
+              <td>{_e(item.reason)}</td>
+              <td class="loc">{_e(item.source)}</td>
+              <td class="loc" title="{_e(finding.file or '')}">{location}</td>
+            </tr>
+            """
+        )
+    return f"""
+    <h2>Suppressed findings ({len(suppressed)}, not failing)</h2>
+    <table class="findings">
+      <thead><tr><th>Status</th><th>Rule</th><th>Finding</th><th>Reason</th><th>Source</th><th>Location</th></tr></thead>
+      <tbody>{''.join(rows)}</tbody>
+    </table>
+    """
+
+
+def _static_verdict(summary: dict[str, int]) -> tuple[str, str, str]:
+    if summary["critical"] or summary["error"]:
+        badge = "critical"
+        parts = []
+        if summary["critical"]:
+            parts.append(f"{summary['critical']} critical")
+        if summary["error"]:
+            parts.append(f"{summary['error']} error")
+        if summary["warning"]:
+            parts.append(f"{summary['warning']} warning")
+        return "FAIL", badge, ", ".join(parts)
+    if summary["warning"]:
+        return "WARN", "warning", f"{summary['warning']} warning"
+    return "PASS", "ok", "0 critical, 0 error, 0 warning"
+
+
+def _render_dryrun_panel(findings: list[Finding], dryrun) -> str:
+    summary = summarize(findings)
+    static_label, static_badge, static_detail = _static_verdict(summary)
+    dry_label = "PASS" if dryrun.ok else "FAIL"
+    dry_badge = "ok" if dryrun.ok else "critical"
+    dry_detail = f"{dryrun.passed}/{dryrun.total} VMs passed"
+    if dryrun.failed:
+        dry_detail += f", {dryrun.failed} failed"
+    if dryrun.unknown:
+        dry_detail += f", {dryrun.unknown} unknown"
+    one_line = (
+        f"Per-VM qvm dryrun: {dryrun.verdict()} | "
+        f"System-level QVM Guard: {static_label} ({static_detail})"
+    )
+    rows = []
+    for entry in dryrun.entries:
+        badge = {"pass": "ok", "fail": "critical"}.get(entry.status, "warning")
+        status = {"pass": "PASS", "fail": "FAIL"}.get(entry.status, "UNKNOWN")
+        exit_text = "—" if entry.exit_code is None else str(entry.exit_code)
+        rows.append(
+            f"""
+            <tr>
+              <td>{_e(entry.name)}</td>
+              <td><span class="badge {badge}">{status}</span></td>
+              <td>{_e(exit_text)}</td>
+              <td>{_e(entry.detail)}</td>
+            </tr>
+            """
+        )
+    return f"""
+    <h2>Runtime vs system verification</h2>
+    <div class="callout {"bad" if (not dryrun.ok or static_label == "FAIL") else "good"}">
+      <b>{_e(one_line)}</b>
+    </div>
+    <table class="verification">
+      <thead><tr><th>Check</th><th>Verdict</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr>
+          <td>Per-VM qvm dryrun</td>
+          <td><span class="badge {dry_badge}">{dry_label}</span></td>
+          <td>{_e(dry_detail)}</td>
+        </tr>
+        <tr>
+          <td>System-level QVM Guard</td>
+          <td><span class="badge {static_badge}">{static_label}</span></td>
+          <td>{_e(static_detail)}</td>
+        </tr>
+      </tbody>
+    </table>
+    <table style="margin-top:12px">
+      <thead><tr><th>Dryrun target</th><th>Status</th><th>Exit</th><th>Detail</th></tr></thead>
+      <tbody>{''.join(rows)}</tbody>
+    </table>
+    <div class="sim-note">A per-VM <span class="mono">qvm dryrun</span> checks each VM process in isolation; it cannot see cross-VM pCPU, host memory, pass-through, or backing-file conflicts.</div>
+    """
+
+
+def _render_shmem(system: HypervisorSystem) -> str:
+    rows: list[str] = []
+    for vm in system.vms:
+        for vdev in vm.vdevs:
+            if vdev.type != "shmem":
+                continue
+            creates = ", ".join(item.raw for item in vdev.shmem_creates) or "—"
+            allow = ", ".join(vdev.shmem_allow) or "—"
+            deny = ", ".join(vdev.shmem_deny) or "—"
+            rows.append(
+                f"""
+                <tr>
+                  <td>{_e(vm.name)}</td>
+                  <td>{_e(vdev.display_name)}</td>
+                  <td class="mono">{_e(creates)}</td>
+                  <td class="mono">{_e(allow)}</td>
+                  <td class="mono">{_e(deny)}</td>
+                </tr>
+                """
+            )
+    if not rows:
+        return ""
+    return f"""
+    <h2>Shared-memory vdevs</h2>
+    <table>
+      <thead><tr><th>VM</th><th>vdev</th><th>create</th><th>allow</th><th>deny</th></tr></thead>
+      <tbody>{''.join(rows)}</tbody>
+    </table>
+    """
+
+
 def render_html(
     system: HypervisorSystem,
     findings: list[Finding],
     simulation: SimulationResult | None = None,
+    suppressed: list[SuppressedFinding] | None = None,
+    dryrun=None,
 ) -> str:
     summary = summarize(findings)
     generated = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
@@ -763,8 +943,12 @@ def render_html(
     <div class="card info"><div class="num">{summary['info']}</div><div class="label">Info</div></div>
   </div>
 
+  {_render_dryrun_panel(findings, dryrun) if dryrun is not None else ""}
+
   <h2>Findings</h2>
   {_render_findings(findings)}
+
+  {_render_suppressed(suppressed or [])}
 
   <h2>CPU topology</h2>
   {_render_cpu_topology(system, findings)}
@@ -779,6 +963,8 @@ def render_html(
   {_render_devices(system)}
 
   {_render_passthrough(system)}
+
+  {_render_shmem(system)}
 
   <footer>
     QVM Guard validates QNX Hypervisor configuration statically. It is not a substitute for booting the system with <span class="mono">qvm</span>.
@@ -795,5 +981,10 @@ def write_report(
     system: HypervisorSystem,
     findings: list[Finding],
     simulation: SimulationResult | None = None,
+    suppressed: list[SuppressedFinding] | None = None,
+    dryrun=None,
 ) -> None:
-    path.write_text(render_html(system, findings, simulation), encoding="utf-8")
+    path.write_text(
+        render_html(system, findings, simulation, suppressed=suppressed, dryrun=dryrun),
+        encoding="utf-8",
+    )

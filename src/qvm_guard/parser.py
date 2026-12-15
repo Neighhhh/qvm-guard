@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -48,6 +49,15 @@ VDEV_OPTIONS = {
     "bar",
     "msi",
     "msix",
+    "create",
+    "allow",
+    "deny",
+    "umask",
+    "gid",
+    "size",
+    "mac",
+    "legacy",
+    "vendor-features",
 }
 
 PASS_OPTIONS = {"hostdev", "name", "loc", "intr", "devid", "sched"}
@@ -85,6 +95,7 @@ class Token:
     value: str
     line: int
     quoted: bool = False
+    path: Path | None = None
 
 
 @dataclass
@@ -96,6 +107,16 @@ class Directive:
     context: tuple[Context, ...] = field(default_factory=tuple)
 
 
+@dataclass(frozen=True)
+class Suppression:
+    rules: tuple[str, ...]
+    reason: str
+    path: Path
+    line: int
+    target_line: int
+    raw: str
+
+
 @dataclass
 class ParsedFile:
     path: Path
@@ -104,9 +125,11 @@ class ParsedFile:
     system_first: bool
     has_system: bool
     parse_errors: list[str] = field(default_factory=list)
+    included_files: list[Path] = field(default_factory=list)
+    suppressions: list[Suppression] = field(default_factory=list)
 
 
-def tokenize(text: str) -> list[Token]:
+def tokenize(text: str, path: Path | None = None) -> list[Token]:
     """Tokenize a qvmconf file.
 
     Handles ``#`` comments and quoted strings, including quoted strings that
@@ -151,23 +174,142 @@ def tokenize(text: str) -> list[Token]:
                     line += 1
                 buffer.append(char)
                 index += 1
-            tokens.append(Token("".join(buffer), start_line, quoted=True))
+            tokens.append(Token("".join(buffer), start_line, True, path))
             continue
 
         start = index
         while index < length and text[index] not in " \t\r\n#":
             index += 1
-        tokens.append(Token(text[start:index], line, quoted=False))
+        tokens.append(Token(text[start:index], line, False, path))
 
     return tokens
 
 
+def _comment_column(line: str) -> int:
+    """Return the index of the first unquoted ``#`` comment marker, or -1."""
+    in_quote = False
+    escaped = False
+    for index, char in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if char == "\\" and in_quote:
+            escaped = True
+            continue
+        if char == '"':
+            in_quote = not in_quote
+            continue
+        if char == "#" and not in_quote:
+            return index
+    return -1
+
+
+def scan_suppressions(text: str, path: Path) -> list[Suppression]:
+    """Extract ``# qvm-guard: ignore QVM004 -- reason`` comments.
+
+    A trailing comment suppresses findings on its own line. A comment on its own
+    line suppresses findings on the next directive line.
+    """
+    lines = text.splitlines()
+    suppressions: list[Suppression] = []
+    for index, line in enumerate(lines):
+        column = _comment_column(line)
+        if column < 0:
+            continue
+        comment = line[column:]
+        match = re.match(r"#\s*qvm-guard\s*:\s*ignore\b(.*)$", comment, re.IGNORECASE)
+        if not match:
+            continue
+        rest = match.group(1).strip()
+        if "--" in rest:
+            rules_part, _, reason = rest.partition("--")
+            reason = reason.strip() or "no reason given"
+        else:
+            rules_part = rest
+            reason = "no reason given"
+        rules = tuple(
+            dict.fromkeys(
+                rule.upper()
+                for rule in re.findall(r"(?:QVM\d{3}|all)\b", rules_part, re.IGNORECASE)
+            )
+        )
+        if not rules:
+            continue
+        if line[:column].strip():
+            target_line = index + 1
+        else:
+            target_line = index + 1
+            for next_index in range(index + 1, len(lines)):
+                stripped = lines[next_index].strip()
+                if stripped and not stripped.startswith("#"):
+                    target_line = next_index + 1
+                    break
+        suppressions.append(
+            Suppression(
+                rules=rules,
+                reason=reason,
+                path=path,
+                line=index + 1,
+                target_line=target_line,
+                raw=comment.strip(),
+            )
+        )
+    return suppressions
+
+
+def _expand_includes(
+    tokens: list[Token],
+    stack: list[Path],
+    included: list[Path],
+    errors: list[str],
+) -> list[Token]:
+    expanded: list[Token] = []
+    for token in tokens:
+        if token.quoted or not token.value.startswith("@") or len(token.value) == 1:
+            expanded.append(token)
+            continue
+        raw_path = token.value[1:]
+        base = token.path
+        target = Path(raw_path)
+        if not target.is_absolute() and base is not None:
+            target = base.parent / target
+        try:
+            target = target.resolve()
+        except OSError:
+            pass
+        location = f"{base or '?'}:{token.line}"
+        if target in stack:
+            errors.append(f"{location}: cyclic @include {raw_path!r}")
+            continue
+        if not target.is_file():
+            errors.append(f"{location}: include file not found: {raw_path!r}")
+            continue
+        try:
+            included_text = target.read_text(encoding="utf-8")
+        except OSError as error:
+            errors.append(f"{location}: cannot read include {raw_path!r}: {error}")
+            continue
+        if target not in included:
+            included.append(target)
+        nested = tokenize(included_text, target)
+        expanded.extend(_expand_includes(nested, stack + [target], included, errors))
+    return expanded
+
+
 def parse_text(text: str, path: Path) -> ParsedFile:
-    tokens = tokenize(text)
+    included_files: list[Path] = []
+    include_errors: list[str] = []
+    try:
+        stack_paths = [path.resolve()]
+    except OSError:
+        stack_paths = [path]
+    tokens = _expand_includes(
+        tokenize(text, path), stack_paths, included_files, include_errors
+    )
     directives: list[Directive] = []
     stack: list[Context] = []
     current: Directive | None = None
-    parse_errors: list[str] = []
+    parse_errors: list[str] = list(include_errors)
     cpu_count = 0
     vdev_count = 0
     pass_count = 0
@@ -209,6 +351,7 @@ def parse_text(text: str, path: Path) -> ParsedFile:
                 elif current.option == "system" and not current.args:
                     starts_directive = False
 
+        source_path = token.path or path
         if starts_directive:
             if (
                 value == "pass"
@@ -233,27 +376,27 @@ def parse_text(text: str, path: Path) -> ParsedFile:
 
             if value == "system":
                 stack = [Context("vm", "?")]
-                current = Directive(value, [], path, token.line, tuple(stack))
+                current = Directive(value, [], source_path, token.line, tuple(stack))
             elif value == "cpu":
                 ensure_vm()
                 cpu_count += 1
                 stack = [stack[0], Context("cpu", str(cpu_count - 1))]
-                current = Directive(value, [], path, token.line, tuple(stack))
+                current = Directive(value, [], source_path, token.line, tuple(stack))
             elif value == "vdev":
                 ensure_vm()
                 vdev_count += 1
                 stack = [stack[0], Context("vdev", str(vdev_count - 1))]
-                current = Directive(value, [], path, token.line, tuple(stack))
+                current = Directive(value, [], source_path, token.line, tuple(stack))
             elif value == "pass":
                 ensure_vm()
                 pass_count += 1
                 stack = [stack[0], Context("pass", str(pass_count - 1))]
-                current = Directive(value, [], path, token.line, tuple(stack))
+                current = Directive(value, [], source_path, token.line, tuple(stack))
             else:
                 ensure_vm()
                 if value in VM_LEVEL_OPTIONS:
                     stack = [stack[0]]
-                current = Directive(value, [], path, token.line, tuple(stack))
+                current = Directive(value, [], source_path, token.line, tuple(stack))
 
             if value == "system" and system_directive_index is None:
                 system_directive_index = directive_index - 1
@@ -262,7 +405,7 @@ def parse_text(text: str, path: Path) -> ParsedFile:
             continue
 
         if current is None:
-            parse_errors.append(f"{path}:{token.line}: unexpected token {value!r}")
+            parse_errors.append(f"{source_path}:{token.line}: unexpected token {value!r}")
             index += 1
             continue
 
@@ -286,6 +429,14 @@ def parse_text(text: str, path: Path) -> ParsedFile:
     has_system = any(directive.option == "system" for directive in directives)
     system_first = system_directive_index == 0
 
+    suppressions = scan_suppressions(text, path)
+    for included_path in included_files:
+        try:
+            included_text = included_path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        suppressions.extend(scan_suppressions(included_text, included_path))
+
     return ParsedFile(
         path=path,
         directives=directives,
@@ -293,6 +444,8 @@ def parse_text(text: str, path: Path) -> ParsedFile:
         system_first=system_first,
         has_system=has_system,
         parse_errors=parse_errors,
+        included_files=included_files,
+        suppressions=suppressions,
     )
 
 

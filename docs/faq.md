@@ -34,7 +34,7 @@ It is complementary: use it before `qvm` and alongside trace analysis after boot
 
 ## Why not just `qvm dryrun`?
 
-`qvm dryrun` is per-VM. Three `.qvmconf` files can each be individually valid while together they pin two vCPUs to the same pCPU with different priorities, pass the same host range/vector to two VMs, or share a writable vdev backing path. `examples/dryrun-contrast/` is a minimal proof: each file lints clean on its own; the combined system reports QVM004, QVM009 (the same host physical range and host interrupt vector passed to two VMs), and QVM028 (a shared emulated-vdev backing path). QVM Guard validates the system, not one file at a time.
+`qvm dryrun` is per-VM. Three `.qvmconf` files can each be individually valid while together they pin two vCPUs to the same pCPU with different priorities, pass the same host range/vector to two VMs, share a writable vdev backing path, or omit APS isolation. `examples/dryrun-contrast/` is a minimal proof: each file lints clean on its own; the combined system reports QVM004, QVM009 (the same host physical range and host interrupt vector passed to two VMs), QVM028 (a shared emulated-vdev backing path), and QVM030. The runtime-adapted copies in `examples/dryrun-contrast-qnx/` each passed real per-VM `qvm dryrun` (3/3), yet the combined system fails lint; `qvm-guard verify --qvm-dryrun-log ...` shows the two verdicts side by side. QVM Guard validates the system, not one file at a time.
 
 ## How is the parser QNX-faithful?
 
@@ -42,12 +42,14 @@ It is complementary: use it before `qvm` and alongside trace analysis after boot
 - `ram`/`rom` must appear before `load`.
 - An `intr` controller should be declared before the device that references it; QVM023 reports forward references.
 - Repeated scalar options in one context are treated as last-value-wins **as an explicit assumption**; QVM022 warns so the assumption is visible.
-- `$env{}`, `$asinfo_start{}`, and `$asinfo_length{}` are resolved or reported as QVM026.
+- `$env{}`, `$asinfo_start{}`, and `$asinfo_length{}` are resolved or reported as QVM026; `qvm-guard host --from-qnx` can extract real asinfo ranges and clusters from QNX `pidin` output.
+- `@file` fragments are expanded relative to the including file with cycle detection.
+- Inline `# qvm-guard: ignore QVM004 -- reason` suppressions and `--ignore` are supported; suppressed findings remain visible in reports.
 - Architecture checks reject x86-only vdevs on ARM and ARM-only vdevs on x86.
 
 ## How is it tested?
 
-- 77 unit tests, including a 1-to-1 failing/passing fixture matrix for all 29 rules and affinity/migration scenarios.
+- 93 unit tests, including a 1-to-1 failing/passing fixture matrix for all 31 rules and affinity/migration scenarios.
 - QNX's own documented `.qvmconf` example is a compatibility fixture.
 - `scripts/fuzz.py` ran 1,000,000 parser inputs and 10,000 model inputs with 0 crashes.
 - `qvm-guard lint --format sarif` emits SARIF 2.1.0 for GitHub Code Scanning and other SARIF consumers.
@@ -69,10 +71,11 @@ No. `examples/mixed-criticality/` is a synthetic but realistic configuration, an
 Yes:
 
 ```bash
-qvm-guard lint configs/ --host host.json --format json > qvm-guard.json
+qvm-guard lint configs/ --host host.json --format sarif > qvm-guard.sarif
+qvm-guard diff main/ feature-branch/ --format json
 ```
 
-Exit codes: `0` clean/info, `1` warnings, `2` errors/critical. `simulate` returns 2 only for safety-critical misses when a `criticality` map is configured. The repository includes a GitHub Actions workflow that runs the tests, the demo, and a lint of QNX's documented example.
+Exit codes: `0` clean/info, `1` warnings, `2` errors/critical; `diff` returns 2 for new critical/error findings or a safety-miss regression; `simulate` returns 2 only for safety-critical misses when a `criticality` map is configured. The repository includes a GitHub Actions workflow that runs the tests, the demo, and a lint of QNX's documented example.
 
 ## Why Python?
 

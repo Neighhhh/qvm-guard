@@ -29,7 +29,7 @@ A QNX Hypervisor system is assembled from multiple hand-written `.qvmconf` files
 
 - Running `qvm` or booting a guest (optional evidence, not required).
 - A certified QNX timing guarantee. The scheduler is a design-time model, not a replacement for measurement.
-- Full coverage of every QNX Hypervisor option. Unknown options are preserved and warned, never silently dropped.
+- Full coverage of every QNX Hypervisor option. Unknown options are preserved as tokens, never silently dropped; unknown vdev types are reported as QVM015 info.
 - A general-purpose YAML/INI linter. The value is the QNX resource model and rules.
 
 ## Architecture
@@ -63,6 +63,9 @@ and the timeline can be tested independently.
 - A directive stores its context path, option name, arguments, source file, and line number.
 - Repeated options in a context are preserved in order; the model assumes the last scalar value wins and QVM022 makes that assumption visible.
 - Unknown vdev types are preserved and reported as `QVM015` info; unknown options are preserved as tokens.
+- `@file` include fragments are expanded relative to the including file (recursively, with cycle detection and parse errors for missing/cyclic includes).
+- Inline `# qvm-guard: ignore QVM004 -- reason` comments (same line or line above a directive) are scanned separately from parsing; `--ignore` supplies CI-level suppressions. Suppressed findings remain available for audit in text, JSON, HTML, and SARIF output.
+- `vdev shmem` stores `create` objects and `allow`/`deny` patterns; `vdev virtio-net` stores its `name` and `peer` path.
 
 ### Resource model
 
@@ -77,12 +80,14 @@ Host manifest (`host.json`):
 - `asinfo`: optional `$asinfo_start{name}` / `$asinfo_length{name}` values.
 - `criticality`: optional VM-name to `safety` / `best-effort` map; the fixer keeps safety vCPUs when resolving a shared-pCPU conflict.
 
+`qvm-guard host --from-qnx <dump>` builds a manifest from real QNX output instead of a hand-written file: it parses `pidin info` (`ProcessorN:`, `FreeMem`), `pidin syspage=cluster` cluster names/cpumasks, `pidin syspage=asinfo` address ranges (RAM total and asinfo substitution values), and the architecture string. `qnx/runtime/qnx-tier1-console.log` is a tested input.
+
 VM model:
 
 - `system` name.
-- vCPUs: cluster/runmask, pCPU set, scheduling priority/policy.
+- vCPUs: cluster/runmask, pCPU set, scheduling priority/policy, and APS `partition`.
 - Memory: RAM/ROM/reserve ranges in guest-physical address space.
-- vdevs: type, name, `loc`, `intr`, `hostdev`, `peer`, `reg`.
+- vdevs: type, name, `loc`, `intr`, `hostdev`, `peer`, `reg`; `shmem` objects and allow/deny lists.
 - Pass-through: real `pass loc mem:/pci:`, `pass intr`, and `devid` claims.
 - Host backends: `vdev hostdev` paths used by emulated devices.
 
@@ -113,8 +118,7 @@ The simulator models a periodic job per vCPU: release at `period` multiples,
 `exec_us` budget, deadline `release + deadline_us`. At each microsecond it assigns
 ready vCPUs to free pCPUs globally:
 
-- highest priority first; FIFO within equal priority by default;
-- unspecified policy defaults to QNX round-robin with a configurable timeslice (default 4000 µs); explicit `f` is FIFO and `o` is treated as round-robin;
+- highest priority first; equal priority uses QNX round-robin with a configurable timeslice (`--rr-quantum-us`, default 4000 µs); explicit `f` is FIFO and `o` is treated as round-robin;
 - at most one vCPU per pCPU per tick;
 - a vCPU stays on its previous pCPU when that pCPU is free and in its affinity,
   otherwise it may migrate to another allowed pCPU;
@@ -162,24 +166,28 @@ of scope; the report states this explicitly.
 | QVM027 | error | malformed numeric value |
 | QVM028 | warning | two VMs use the same host file as an emulated vdev backend |
 | QVM029 | error | guest RAM/ROM overlaps a vdev or pass mapping, or the x86 LAPIC |
+| QVM030 | warning/error | safety + best-effort share a pCPU without explicit APS partitions (warning), or collision on a shared partition name (error/warning) |
+| QVM031 | error/warning | unresolved/one-sided/multi-VM virtio-net peer topology, cross-criticality peer warning, or shmem allow+deny ambiguity |
 
-Severities are stable and documented; there are 29 rules. Rules are pure functions over the model, so they are easy to test and extend.
+Severities are stable and documented; there are 31 rules. Rules are pure functions over the model, so they are easy to test and extend.
 
 ### CLI
 
 ```
-qvm-guard lint <config-dir-or-files> --host host.json [--root image-root]
-qvm-guard lint ... --format json
-qvm-guard lint ... --format sarif
-qvm-guard report ... --workloads workloads.json --html report.html
-qvm-guard simulate ... --workloads workloads.json [--format json]
+qvm-guard lint <config-dir-or-files> --host host.json [--root image-root] [--ignore QVM004]
+qvm-guard lint ... --format json|sarif
+qvm-guard report ... [--workloads workloads.json] [--qvm-dryrun-log dryrun.log] --html report.html
+qvm-guard simulate ... --workloads workloads.json [--rr-quantum-us 4000] [--format json]
+qvm-guard diff <before> <after> [--host host.json] [--format json]
+qvm-guard verify ... --qvm-dryrun-log dryrun.log [--html report.html]
 qvm-guard fix ... --out fixed/
 qvm-guard host --out host.json
+qvm-guard host --from-qnx pidin-dump.txt --out host.json
 qvm-guard demo
 qvm-guard demo --scenario affinity
 ```
 
-Exit codes: `0` clean/info, `1` warnings, `2` errors/critical.
+Exit codes: `0` clean/info, `1` warnings, `2` errors/critical. `diff` returns 2 when newly introduced findings include critical/error or safety deadline misses regress, 1 for new warnings, 0 otherwise. `verify` returns 2 when the dryrun log has a failure or static findings are critical/error. Suppressed findings do not affect exit codes but are reported for auditability.
 
 ### Visual report
 
@@ -189,7 +197,9 @@ A self-contained static HTML file:
 - Conflict badges on shared pCPUs.
 - A memory budget bar (guest total vs. host budget after `reserve_bytes`).
 - Host-path table with used-by-VM status; shared writable vdev backends are warnings, not pass-through conflicts.
-- Findings list with file/line references and fix hints.
+- Findings list with file/line references and fix hints, plus suppressed findings for audit.
+- Runtime vs system verification panel when `--qvm-dryrun-log` is supplied: per-VM `qvm dryrun` verdict side-by-side with the system-level QVM Guard verdict and per-VM log entries.
+- Shared-memory vdev summary when `vdev shmem` entries are present.
 - No external network dependencies.
 
 ### Fix engine
@@ -217,6 +227,7 @@ Expected findings:
 - QVM004 critical: infotainment vCPUs share pCPU 0 with the safety vCPU, and their higher priorities let them preempt it.
 - QVM008 error: 2 + 14 + 1 = 17 GiB > 15 GiB guest budget (16 GiB host minus 1 GiB reserve).
 - QVM028 warning: `/dev/hd1t178` is the writable backing path for emulated vdevs in both infotainment and cluster.
+- QVM030 warning: safety and best-effort share pCPU 0 without distinct APS partitions.
 
 `workloads.json` adds a periodic workload per vCPU:
 

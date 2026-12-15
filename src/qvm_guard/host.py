@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -65,11 +66,106 @@ def _synthetic_host() -> Host:
     )
 
 
-def write_host_manifest(path: Path) -> Host:
-    """Generate a starter host manifest from the local machine."""
-    host = _synthetic_host()
-    host.name = platform.node() or "local-host"
-    host.synthetic = False
+def parse_qnx_dump(
+    text: str,
+    *,
+    name: str | None = None,
+    reserve_bytes: int = 0,
+) -> Host:
+    """Build a host manifest from QNX ``pidin`` output.
+
+    Accepts `pidin info`, `pidin syspage=cluster`, and `pidin syspage=asinfo`
+    sections in one dump (including a captured console log). Missing sections
+    fall back to per-CPU clusters and memory from ``pidin info`` FreeMem.
+    """
+    processor_numbers = {
+        int(match.group(1))
+        for match in re.finditer(r"(?m)^Processor(\d+):", text)
+    }
+    if not processor_numbers:
+        header_cpu = re.search(r"#Cpu=(\d+)", text)
+        if header_cpu:
+            processor_numbers = set(range(int(header_cpu.group(1))))
+    pcpus = max(processor_numbers) + 1 if processor_numbers else (os.cpu_count() or 1)
+    if processor_numbers and 0 not in processor_numbers:
+        pcpus = len(processor_numbers)
+
+    arch = None
+    if re.search(r"\bX86_64\b|\bx86_64\b|\bx86pc\b", text):
+        arch = "x86_64"
+    elif re.search(r"\bAARCH64\b|\baarch64\b|\barm64\b", text):
+        arch = "aarch64"
+
+    node_match = re.search(r"(?m)^QNX\s+(\S+)", text)
+    host_name = name or (node_match.group(1) if node_match else "qnx-target")
+
+    clusters: dict[str, list[int]] = {}
+    for line in text.splitlines():
+        mask_match = re.search(
+            r"(?:cpumask|mask|runmask)\s*[=:]\s*(0x[0-9a-fA-F]+|\d+)", line
+        )
+        name_match = re.search(r"\bname\s*[=:]\s*([^\s,]+)", line)
+        if not (mask_match and name_match):
+            continue
+        mask = int(mask_match.group(1), 0)
+        cpu_list = [index for index in range(pcpus) if mask & (1 << index)]
+        if cpu_list:
+            clusters[name_match.group(1).strip("'\"")] = cpu_list
+    for index in range(pcpus):
+        clusters.setdefault(f"_cpu-{index}", [index])
+
+    asinfo: dict[str, dict] = {}
+    asinfo_ram_ranges: list[tuple[int, int]] = []
+    asinfo_pattern = re.compile(
+        r"^\s*[0-9a-fA-F]+\)\s+([0-9a-fA-F]{8,16})-([0-9a-fA-F]{8,16})\s+.*?(/(?:memory|io)/[^\s]+)"
+    )
+    for line in text.splitlines():
+        match = asinfo_pattern.match(line)
+        if not match:
+            continue
+        start = int(match.group(1), 16)
+        end = int(match.group(2), 16)
+        path = match.group(3).strip()
+        length = end - start + 1
+        entry = {"start": hex(start), "length": hex(length)}
+        leaf = path.rstrip("/").split("/")[-1]
+        asinfo.setdefault(leaf, entry)
+        asinfo.setdefault(path.lstrip("/"), entry)
+        if path.endswith("/ram") and not path.endswith("/sysram"):
+            asinfo_ram_ranges.append((start, length))
+
+    memory_bytes = sum(length for _, length in asinfo_ram_ranges)
+    if memory_bytes <= 0:
+        free_match = re.search(
+            r"FreeMem:[^/]+/(\d+)\s*([BKMG])", text, re.IGNORECASE
+        )
+        if free_match:
+            value = int(free_match.group(1))
+            unit = free_match.group(2).upper()
+            memory_bytes = value * {"B": 1, "K": 1024, "M": 1024**2, "G": 1024**3}[unit]
+    if memory_bytes <= 0:
+        memory_bytes = 16 * 1024**3
+
+    return Host(
+        name=host_name,
+        pcpus=pcpus,
+        memory_bytes=memory_bytes,
+        reserve_bytes=reserve_bytes,
+        arch=arch,
+        clusters=clusters,
+        devices={},
+        asinfo=asinfo,
+        criticality={},
+        synthetic=False,
+    )
+
+
+def write_host_manifest(path: Path, host: Host | None = None) -> Host:
+    """Write a host manifest, optionally from an already-built Host."""
+    if host is None:
+        host = _synthetic_host()
+        host.name = platform.node() or "local-host"
+        host.synthetic = False
 
     payload = {
         "host": host.name,

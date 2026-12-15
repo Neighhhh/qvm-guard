@@ -13,7 +13,7 @@ python3 -m venv /tmp/qvm-venv
 Observed (abbreviated):
 
 ```
-Summary: 1 critical, 1 error, 1 warning, 0 info
+Summary: 1 critical, 1 error, 2 warning, 0 info
 
 Scheduling what-if (10.0 ms, global fixed-priority vCPU model)
   pCPU 0: 90.0% utilized; 10 missed job(s)
@@ -40,7 +40,7 @@ cd /tmp
 /tmp/qvm-venv/bin/qvm-guard demo --out /tmp/qvm-wheel-demo
 ```
 
-Observed: the same `1 critical, 1 error, 1 warning` result, a clean fixed
+Observed: the same `1 critical, 1 error, 2 warning` result, a clean fixed
 placement, and no deadline misses, with examples read from
 `/tmp/qvm-venv/share/qvm-guard/examples/`.
 
@@ -53,11 +53,11 @@ python3 -m unittest discover -s tests -q
 Observed:
 
 ```
-Ran 77 tests
+Ran 93 tests
 OK
 ```
 
-`tests/test_rule_matrix.py` has one minimal failing fixture and one minimal passing fixture for every rule, QVM001 through QVM029. `tests/test_pass_through.py` separately covers block and inline `pass` parsing, overlapping host ranges, duplicate host vectors, per-VM guest IRQ numbers, and the QVM028-vs-QVM009 distinction.
+`tests/test_rule_matrix.py` has one minimal failing fixture and one minimal passing fixture for every rule, QVM001 through QVM031. `tests/test_pass_through.py` separately covers block and inline `pass` parsing, overlapping host ranges, duplicate host vectors, per-VM guest IRQ numbers, and the QVM028-vs-QVM009 distinction. `tests/test_qvm029.py`, `tests/test_qnx_host.py`, and `tests/test_p1.py` cover QVM029 memory conflicts, QNX `pidin` introspection, `@include`, inline/CLI suppressions, APS/peer/shmem rules, `diff`, `verify`, and dryrun log parsing.
 
 ## Parser and model fuzzing
 
@@ -70,7 +70,7 @@ Observed:
 ```
 parser: 1,000,000 inputs, 0 crashes
 model:  10,000 inputs, 0 crashes
-elapsed: 105.6s
+elapsed: 120.5s
 ```
 
 The parser fuzz corpus includes comments, quotes, braces, invalid numbers, substitutions, `cpu`/`vdev`/`pass` contexts, and random tokens. The model fuzz corpus exercises `build_system` against the same inputs.
@@ -90,10 +90,11 @@ qvm-guard lint examples/mixed-criticality-fixed \
 Observed:
 
 ```
-1 critical, 1 error, 1 warning, 0 info
+1 critical, 1 error, 2 warning, 0 info
 CRITICAL QVM004  pCPU 0 ... best-effort vCPUs are at or above the safety vCPU's priority
 ERROR    QVM008  Guest RAM totals 17.0 GiB, but the host budget is 15.0 GiB after reserving 1.0 GiB
 WARNING  QVM028  Emulated vdevs ... same host backing file '/dev/hd1t178'
+WARNING  QVM030  pCPU 0 shares safety and best-effort vCPUs without explicit APS partitions ...
 
 0 critical, 0 error, 0 warning, 0 info
 ```
@@ -107,7 +108,7 @@ PYTHONPATH=src python3 -m qvm_guard lint examples/mixed-criticality \
   --format sarif > /tmp/qvm.sarif.json
 ```
 
-Observed: valid JSON, SARIF `version: 2.1.0`, **3 results** (QVM004, QVM008, QVM028), each with a `physicalLocation`. Exit code 2 because the demo intentionally has critical/error findings. The format is consumed by GitHub Code Scanning and other SARIF consumers.
+Observed: valid JSON, SARIF `version: 2.1.0`, **4 results** (QVM004, QVM008, QVM028, QVM030), each with a `physicalLocation`. Exit code 2 because the demo intentionally has critical/error findings. The format is consumed by GitHub Code Scanning and other SARIF consumers.
 
 ## `qvm dryrun` contrast
 
@@ -127,7 +128,7 @@ Observed:
 cluster.qvmconf:       0 critical, 0 error, 0 warning
 infotainment.qvmconf:  0 critical, 0 error, 0 warning
 safety.qvmconf:        0 critical, 0 error, 0 warning
-combined:              3 critical, 0 error, 2 warning
+combined:              3 critical, 0 error, 3 warning
 ```
 
 The combined run reports:
@@ -136,6 +137,7 @@ The combined run reports:
 - QVM009 — host interrupt vector 57 passed to both VMs;
 - QVM009 — host physical range `0xfe200000–0xfe3fffff` passed to both VMs;
 - QVM028 — one writable vdev backing path used by two VMs;
+- QVM030 — safety and best-effort share pCPU 0 without APS partitions;
 - QVM003 — three vCPUs on a two-pCPU host.
 
 No single file has a per-VM error. This is the system-level gap `qvm dryrun` cannot see.
@@ -291,6 +293,40 @@ unchanged synthetic files, and a per-VM `qvm` process cannot see their cross-VM
 conflicts anyway. QVM Guard catches those on both the original and runtime
 files.
 
+## Unified runtime vs system verification
+
+```bash
+PYTHONPATH=src python3 -m qvm_guard verify examples/dryrun-contrast-qnx \
+  --host examples/dryrun-contrast-qnx/host.json \
+  --root examples/dryrun-contrast-qnx \
+  --qvm-dryrun-log qnx/runtime/qnx-hypervisor-dryrun-3-vms.log | head -2
+```
+
+Observed:
+
+```
+QVM Guard verification
+Per-VM qvm dryrun: PASS (3/3) | System-level QVM Guard: FAIL (3 critical, 3 warning)
+```
+
+The same side-by-side panel is rendered in HTML by `qvm-guard report ... --qvm-dryrun-log ...`.
+
+## QNX target introspection, diff, includes, and suppressions
+
+```bash
+PYTHONPATH=src python3 -m qvm_guard host --from-qnx qnx/runtime/qnx-tier1-console.log --out /tmp/qnx-host.json
+```
+
+Observed: `Host: noname | 4 pCPUs | 4293918720 bytes RAM | arch: x86_64`, with clusters `_cpu-0`..`_cpu-3`. The parser also handles `pidin syspage=cluster` and `pidin syspage=asinfo` sections (tested in `tests/test_qnx_host.py`).
+
+```bash
+PYTHONPATH=src python3 -m qvm_guard diff examples/mixed-criticality examples/mixed-criticality-fixed
+```
+
+Observed: `0 new, 4 resolved` findings, guest RAM `17.0 GiB -> 14.0 GiB (-3.0 GiB)`, infotainment vCPUs `pCPU 0 -> pCPU 2` and `pCPU 0 -> pCPU 3`, and safety misses `10 -> 0 (-10)` with exit code 0. Reversing the order returns exit code 2 and reports four new findings.
+
+Inline suppressions, `--ignore`, `@include`, shmem/peer/APS rules, and dryrun parsing are exercised by `tests/test_p1.py`.
+
 ## Static report screenshots
 
-`docs/report.png`, `docs/report-fixed.png`, `docs/report-affinity.png`, and `docs/thumbnail.png` were captured from the generated HTML report with headless Chromium. The thumbnail is a crop of the broken report's scheduling section showing 90% utilization, the 10 safety misses, and the safety-vm row with its 900 µs response time.
+`docs/report.png`, `docs/report-fixed.png`, `docs/report-affinity.png`, and `docs/thumbnail.png` were captured from the generated HTML report with headless Chromium. The thumbnail is a crop of the broken report's scheduling section showing 90% utilization, the 10 safety misses, and the safety-vm row with its 900 µs response time. `docs/interactive.png` was captured from the upgraded browser sandbox with the Re-prioritise preset selected (0 deadline misses, live lint panel showing QVM004 as a warning).
