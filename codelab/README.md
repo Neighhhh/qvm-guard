@@ -97,7 +97,7 @@ pCPU 0: 90.0% utilized; 10 missed job(s)
 
 Open `demo-out/report.html` and scroll to **Scheduling what-if**. The Gantt row for pCPU 0 shows the higher-priority infotainment vCPUs running from 0 to 700 µs; the safety vCPU runs from 700 to 900 µs and misses its 500 µs deadline. It completes late, it does not hang.
 
-The model is intentionally honest: it covers vCPU scheduling with host affinity and QNX-style round-robin defaults. It does not model interrupts, host threads, cache effects, `partition` budgets, or the guest scheduler. In the notebook, a compact text Gantt (`III...S`) makes the same timeline visible without opening the HTML file.
+The model is intentionally honest: it covers global multi-pCPU vCPU scheduling with host affinity, QNX round-robin defaults, QNX Sporadic Server budget depletion/replenishment, QNX APS sliding-window `partition` budgets (when declared in `host.json`), and exact analytical WCRT/slack for pinned single-core tasks. It intentionally excludes hardware interrupts, host service threads, cache/bus effects, and the guest-internal scheduler. In the notebook, a compact text Gantt (`III...S`) makes the same timeline visible without opening the HTML file.
 
 ### 5. Generate a fix
 
@@ -243,8 +243,7 @@ What if your ECU doesn't have spare cores to isolate every guest? QNX **Adaptive
 ```bash
 qvm-guard explain QVM030
 qvm-guard fix examples/mixed-criticality --strategy aps --out aps-demo
-# Add "aps_partitions": {"safety_aps": {"budget_percent": 70}, "ivi_aps": {"budget_percent": 30}}
-# and "aps_window_us": 1000 into aps-demo/host.json, copy workloads.json, then:
+cp examples/mixed-criticality/host.json examples/mixed-criticality/workloads.json aps-demo/
 qvm-guard simulate aps-demo
 
 # Start a clean ARM64 automotive project from scratch (GIC + PL011 + APS + CI):

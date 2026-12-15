@@ -252,11 +252,12 @@ footer { margin-top:32px; color:var(--muted); font-size:12px; border-top:1px sol
   </div>
 
   <footer>
-    Global fixed-priority preemptive vCPU model with affinity and QNX-style round-robin
-    (4 ms timeslice for equal priorities; explicit <span class="mono">sched ... f</span> is FIFO).
-    It excludes interrupts, host threads, cache effects, context-switch cost, and the guest scheduler.
+    Global fixed-priority preemptive vCPU model with affinity, QNX-style round-robin
+    (4 ms timeslice for equal priorities; explicit <span class="mono">sched ... f</span> is FIFO),
+    and QNX APS sliding-window budgets with work-conserving free-time borrowing.
+    It excludes hardware interrupts, host service threads, cache effects, context-switch cost, and the guest scheduler.
     Use it to compare placements, not as a QNX timing guarantee. Browser lint mirrors the core QVM Guard rules;
-    use the Python CLI for SARIF, QNX host introspection, and the full rule catalog.
+    use the Python CLI or <span class="mono">qvm-guard studio</span> for SARIF, Sporadic Server, analytical WCRT, QNX host introspection, and the full 31-rule catalog.
   </footer>
 </div>
 
