@@ -36,11 +36,42 @@ def _paint(text: str, color: str, enabled: bool) -> str:
     return f"{_ANSI.get(color, '')}{text}{_ANSI['reset']}"
 
 
+def _display_path(file: str | None) -> str:
+    if not file:
+        return ""
+    path = Path(file)
+    try:
+        return path.resolve().relative_to(Path.cwd().resolve()).as_posix()
+    except (OSError, ValueError):
+        return file
+
+
+def _source_snippet(file: str | None, line: int | None) -> tuple[str, str] | None:
+    if not file or not line or line < 1:
+        return None
+    path = Path(file)
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+    if line > len(lines):
+        return None
+    raw = lines[line - 1].rstrip()
+    if not raw.strip():
+        return None
+    stripped = raw.lstrip(" \t")
+    leading = len(raw) - len(stripped)
+    caret = " " * leading + "^" * max(1, len(stripped))
+    return raw, caret
+
+
 def render_text(
     system: HypervisorSystem,
     findings: list[Finding],
     stream=sys.stdout,
     suppressed: list[SuppressedFinding] | None = None,
+    host_source: str | None = None,
+    show_snippets: bool = True,
 ) -> str:
     color = _use_color(stream)
     lines: list[str] = []
@@ -49,8 +80,9 @@ def render_text(
     total_ram = sum(vm.ram_bytes for vm in system.vms)
 
     lines.append(_paint(f"QVM Guard {__version__}", "info", color))
+    host_note = f" (from {_display_path(host_source)})" if host_source else ""
     lines.append(
-        f"Host: {host.name} | {host.pcpus} pCPUs | {format_bytes(host.memory_bytes)}"
+        f"Host: {host.name}{host_note} | {host.pcpus} pCPUs | {format_bytes(host.memory_bytes)}"
     )
     lines.append(
         f"VMs: {len(system.vms)} | vCPUs: {total_vcpus} | guest RAM: {format_bytes(total_ram)}"
@@ -65,7 +97,7 @@ def render_text(
             color_name = finding.severity
             location = ""
             if finding.file:
-                location = f" ({finding.file}"
+                location = f" ({_display_path(finding.file)}"
                 if finding.line:
                     location += f":{finding.line}"
                 location += ")"
@@ -73,6 +105,14 @@ def render_text(
                 f"{_paint(f'{label:9}', color_name, color)} "
                 f"{finding.rule_id}  {finding.message}{location}"
             )
+            if show_snippets:
+                snippet = _source_snippet(finding.file, finding.line)
+                if snippet is not None:
+                    src_line, caret = snippet
+                    gutter = str(finding.line)
+                    pad = " " * max(0, 8 - len(gutter))
+                    lines.append(f"{pad}{_paint(gutter, 'dim', color)} {_paint('|', 'dim', color)} {src_line}")
+                    lines.append(f"         {_paint('|', 'dim', color)} {_paint(caret, color_name, color)}")
             if finding.fix:
                 lines.append(f"          {_paint('fix:', 'dim', color)} {finding.fix}")
 
@@ -83,7 +123,7 @@ def render_text(
             finding = item.finding
             location = ""
             if finding.file:
-                location = f" ({finding.file}"
+                location = f" ({_display_path(finding.file)}"
                 if finding.line:
                     location += f":{finding.line}"
                 location += ")"
@@ -102,6 +142,14 @@ def render_text(
     )
     if suppressed:
         lines.append(f"Suppressed: {len(suppressed)}")
+    if findings:
+        lines.append(
+            _paint(
+                f"Tip: run 'qvm-guard explain {findings[0].rule_id}' for QNX context and examples.",
+                "dim",
+                color,
+            )
+        )
     return "\n".join(lines)
 
 
@@ -243,6 +291,62 @@ def _severity_class(severity: str) -> str:
     return severity if severity in {"critical", "error", "warning", "info"} else "info"
 
 
+def _render_verdict_banner(
+    findings: list[Finding],
+    simulation: SimulationResult | None,
+    suppressed: list[SuppressedFinding],
+) -> str:
+    summary = summarize(findings)
+    safety_missed = simulation.safety_missed if simulation is not None else 0
+    total_missed = simulation.total_missed if simulation is not None else 0
+    blocked = bool(summary["critical"] or summary["error"] or safety_missed > 0)
+    warn = bool(not blocked and (summary["warning"] or total_missed > 0))
+
+    details: list[str] = []
+    if summary["critical"]:
+        details.append(f"{summary['critical']} critical")
+    if summary["error"]:
+        details.append(f"{summary['error']} error")
+    if summary["warning"]:
+        details.append(f"{summary['warning']} warning")
+    if safety_missed:
+        details.append(
+            f"{safety_missed} safety-critical deadline {'miss' if safety_missed == 1 else 'misses'}"
+        )
+    elif simulation is not None and total_missed:
+        details.append(
+            f"{total_missed} best-effort deadline {'miss' if total_missed == 1 else 'misses'}"
+        )
+    elif simulation is not None:
+        details.append("0 deadline misses")
+    if suppressed:
+        details.append(f"{len(suppressed)} suppressed (audited)")
+
+    if blocked:
+        status_cls = "bad"
+        pill = '<span class="badge critical">BLOCKED</span>'
+        headline = "Pre-flight check failed: " + ", ".join(details) + "."
+        sub = "Resolve blocking conflicts or run qvm-guard fix before deploying to the QNX target."
+    elif warn:
+        status_cls = "warn"
+        pill = '<span class="badge warning">PASS WITH WARNINGS</span>'
+        headline = "No blocking errors, but review required: " + ", ".join(details) + "."
+        sub = "Document intentional trade-offs with inline # qvm-guard: ignore comments for CI sign-off."
+    else:
+        status_cls = "good"
+        pill = '<span class="badge ok">PASS</span>'
+        clean_detail = ", ".join(details) if details else "0 critical, 0 error, 0 warning"
+        headline = f"Configuration passed pre-flight checks ({clean_detail})."
+        sub = "Ready for on-target qvm dryrun and boot verification."
+
+    return f"""
+    <div class="verdict {status_cls}">
+      <div class="verdict-row">{pill}<strong>{_e(headline)}</strong></div>
+      <div class="muted small">{_e(sub)}</div>
+    </div>
+    """
+
+
 def _render_findings(findings: list[Finding]) -> str:
     if not findings:
         return '<div class="empty">No issues found. The configuration is clean.</div>'
@@ -259,7 +363,7 @@ def _render_findings(findings: list[Finding]) -> str:
             f"""
             <tr>
               <td><span class="badge {_severity_class(finding.severity)}">{_e(severity_label(finding.severity))}</span></td>
-              <td class="rule">{_e(finding.rule_id)}</td>
+              <td class="rule" title="Run: qvm-guard explain {_e(finding.rule_id)}">{_e(finding.rule_id)}</td>
               <td>
                 <div>{_e(finding.message)}</div>
                 {fix}
@@ -917,6 +1021,11 @@ def render_html(
   .callout.bad {{ border-color:rgba(248,81,73,.45); background:rgba(248,81,73,.08); }}
   .callout.good {{ border-color:rgba(63,185,80,.4); background:rgba(63,185,80,.07); }}
   .callout b {{ color:#e6edf3; }}
+  .verdict {{ border-radius:10px; padding:13px 15px; margin:0 0 16px; border:1px solid var(--border); }}
+  .verdict.bad {{ border-color:rgba(248,81,73,.5); background:rgba(248,81,73,.09); }}
+  .verdict.warn {{ border-color:rgba(210,153,34,.45); background:rgba(210,153,34,.08); }}
+  .verdict.good {{ border-color:rgba(63,185,80,.45); background:rgba(63,185,80,.08); }}
+  .verdict-row {{ display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:4px; color:#e6edf3; }}
   footer {{ margin-top:40px; color:var(--muted); font-size:12px; border-top:1px solid var(--border); padding-top:14px; }}
   @media (max-width:1000px) {{ .cpu-grid {{ grid-template-columns:repeat(4,minmax(0,1fr)); }} }}
   @media (max-width:720px) {{
@@ -935,6 +1044,8 @@ def render_html(
     </div>
     <div class="muted small">Generated {_e(generated)}<br>qvm-guard {_e(__version__)}</div>
   </header>
+
+  {_render_verdict_banner(findings, simulation, suppressed or [])}
 
   <div class="cards">
     <div class="card critical"><div class="num">{summary['critical']}</div><div class="label">Critical</div></div>

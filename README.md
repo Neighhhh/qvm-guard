@@ -2,75 +2,109 @@
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Neighhhh/qvm-guard/blob/main/codelab/QVM_Guard_Colab.ipynb)
 
-**Design-time validation, QNX-aware lint, and multi-pCPU scheduling what-if for QNX Hypervisor configurations.**
+**Catch the QNX Hypervisor configuration bug — and the cross-VM deadline miss it causes — before the target boots.**
 
-QVM Guard catches the resource conflicts and vCPU placement bugs that turn a mixed-criticality QNX Hypervisor system into a missed deadline before it reaches the target.
+In a mixed-criticality QNX Hypervisor 8.0 automotive cockpit, separate teams own separate `.qvmconf` files — Safety, Cluster, and Android IVI. Every individual VM can pass `qvm dryrun` with exit code `0` on real QNX Hypervisor 8.0 and still miss **10/10 safety deadlines at 90% CPU utilization**, overcommit host RAM, or collide on physical pass-through hardware when deployed together on one SoC.
 
-**Try it live:** [Interactive scheduling & lint sandbox](https://neighhhh.github.io/qvm-guard/) — change priorities and affinity, watch live lint findings and the Gantt chart update, switch to the dryrun-contrast scenario, or paste/edit a `.qvmconf` and download the patch. Zero install, runs offline in the browser.
+**QVM Guard** validates the *entire* hypervisor system on the host in milliseconds, simulates global multi-pCPU scheduling consequences, generates minimal comment-preserving diffs, and emits SARIF 2.1.0 for CI — with zero runtime dependencies.
 
-[![Interactive QVM Guard demo](docs/interactive.png)](https://neighhhh.github.io/qvm-guard/)
+**Try it live (zero install, runs offline in browser):** [Interactive Scheduling & Lint Sandbox](https://neighhhh.github.io/qvm-guard/) — drag priorities/affinity, watch live lint findings and the Gantt timeline recompute, explore the 3-VM `qvm dryrun` contrast, or paste/edit `.qvmconf` files and download a unified patch.
 
-![QVM Guard HTML report](docs/report.png)
+[![Interactive QVM Guard sandbox](docs/interactive.png)](https://neighhhh.github.io/qvm-guard/)
 
-## Why this exists
+---
 
-QNX's Hypervisor guide describes what can happen when two vCPUs **in the same VM** share a physical CPU: timeouts, delays, spin loops, and a lower-priority vCPU that may never get to run. QVM Guard treats that host-scheduling hazard as a system-level design question. The cross-VM extension is ours: qvm places vCPU threads from every VM on the same host pCPUs, so a best-effort VM can starve a safety VM before either guest sees a problem.
+## Why `qvm dryrun` Alone Isn't Enough
 
-`qvm` validates a config when a VM starts, on the target, after deployment. `qvm dryrun` validates **one VM** at a time. QVM Guard validates the set of `.qvmconf` files plus a host manifest on the host, and simulates the deadline consequences of the placement.
+`qvm` validates one VM process at a time when starting on the target; `qvm dryrun` initializes one `.qvmconf` in isolation and exits. It cannot see cross-VM collisions:
 
-## Demo
+- **Cross-VM pCPU starvation (`QVM004`):** Every guest vCPU is a host thread in the QNX microkernel scheduler. QNX's Hypervisor guide warns that sharing a pCPU with mismatched priorities can starve a vCPU; across VMs, a best-effort infotainment vCPU at priority 12 preempts a safety vCPU at priority 10 even below 100% utilization.
+- **Exclusive pass-through collisions (`QVM009`):** Two individually valid configs passing the same host MMIO range (`0xfe200000`), PCI BDF, SMMU Device ID, or host IRQ vector (`57`).
+- **Host budget & backing corruption (`QVM008`, `QVM028`):** Guest RAM summing past `host.memory - reserve_bytes`, or two emulated `virtio-blk` devices writing to the same host block device.
+- **QNX-specific hazards (`QVM029`–`QVM031`):** Guest RAM overlapping a vdev MMIO window or the x86 LAPIC (`0xfee00000`), missing/colliding APS partitions on shared cores, and broken `virtio-net` peer or `vdev shmem` restriction topologies.
+
+On real QNX Hypervisor 8.0, all three runtime-adapted VMs in [`examples/dryrun-contrast-qnx/`](examples/dryrun-contrast-qnx/) pass `qvm dryrun` (`Exiting: dryrun complete`, exit `0`). Running `qvm-guard verify` side-by-side exposes the gap immediately:
 
 ```bash
+qvm-guard verify examples/dryrun-contrast-qnx \
+  --qvm-dryrun-log qnx/runtime/qnx-hypervisor-dryrun-3-vms.log
+```
+
+```text
+Per-VM qvm dryrun: PASS (3/3) | System-level QVM Guard: FAIL (3 critical, 3 warning)
+```
+
+---
+
+## Quickstart & 60-Second Demo
+
+```bash
+git clone https://github.com/Neighhhh/qvm-guard
+cd qvm-guard
 python3 -m pip install -e .
 qvm-guard demo
 ```
 
-The demo examples are packaged with the wheel, so this works from an installed copy as well as from the repo. The sample is a three-VM automotive system. pCPU 0 runs safety at priority 10 and two infotainment vCPUs at priorities 12/11. Demand is only **90%** of the 1 ms period (200 + 350 + 350 µs), but safety has a **500 µs deadline** and cannot start until 700 µs:
+The demo runs on a three-VM automotive cockpit (`safety-vm`, `infotainment-vm`, `cluster-vm`) packaged right inside the wheel:
 
+- **pCPU 0 demand is only 90%** (`200 + 350 + 350 = 900 µs` per 1 ms period), yet `safety-vm/vCPU0` (priority 10, **500 µs deadline**) is delayed behind infotainment (priorities 12/11), finishes at **900 µs**, and misses **10/10 jobs (10 late, 0 unfinished)**.
+- Guest RAM totals **17.0 GiB** against a **15.0 GiB** budget (16 GiB host minus 1 GiB reserve), two `virtio-blk` vdevs share `/dev/hd1t178`, and pCPU 0 lacks APS partition isolation.
+- `qvm-guard demo` generates `demo-out/report.html` (with an executive verdict banner, CPU topology, Gantt timeline, and memory/device tables), writes minimal comment-preserving repairs to `demo-out/fixed/diff.patch`, and re-simulates to **0 findings, 0 deadline misses**.
+
+![QVM Guard HTML report](docs/report.png)
+
+### Two Valid Fixes (and Auditable CI Sign-Off)
+
+1. **Isolate (default `qvm-guard fix`):** Keeps `safety-vm` on pCPU 0/1, moves `infotainment-vm` to free pCPUs 2/3, reassigns the duplicate disk to `/dev/hd1t179`, and trims RAM in MiB-aligned steps (`examples/mixed-criticality-fixed/`). Result: **0 findings, 0 misses**.
+2. **Re-prioritise:** Places safety above infotainment on pCPU 0. Deadlines drop to **0 misses**, while `QVM004` stays a warning (sharing still adds interference) and `QVM030` prompts for distinct APS partitions. If sharing is part of your safety case, document it inline so CI stays green while remaining fully auditable:
+
+```text
+# qvm-guard: ignore QVM004 -- safety-case-SC-142
+cpu cluster _cpu-0 sched 20 partition safety_aps
 ```
-1 critical, 1 error, 2 warning, 0 info
-pCPU 0: 90.0% utilized; 10 missed job(s)
-safety-vm/vCPU0 [safety] prio 10 pCPU 0 200/1000us 10/10 job(s) missed (10 late, 0 unfinished)
-Safety-critical misses: 10
-```
 
-The report makes the timing visible: safety runs from 700 to 900 µs and misses the 500 µs deadline on every job. It finishes late; it does not hang. The other findings are a 17 GiB guest total against a 15 GiB budget (16 GiB host minus a 1 GiB reserve), two emulated vdevs sharing `/dev/hd1t178` as a backing file (QVM028), and safety + best-effort sharing pCPU 0 without distinct APS partitions (QVM030).
+`qvm-guard fix` is deliberately conservative: it preserves comments/formatting via line-level diffs, never moves a `safety` VM when free cores exist, and **refuses to auto-fix `QVM009` pass-through collisions** because physical hardware ownership is a system architecture decision.
 
-The demo then applies fixes and re-simulates. Outputs:
+---
 
-- `demo-out/report.html` — topology, Gantt, memory budget, host paths, findings.
-- `demo-out/fixed/` — repaired configs and a minimal `diff.patch`.
-- `demo-out/fixed/fixes.json` — applied fixes and remaining findings.
+## Real-World Developer Workflow
 
-### Two valid fixes
-
-**Isolate:** keep safety on pCPU 0/1 and move infotainment to pCPU 2/3. This is what `qvm-guard fix` produces automatically using the host `criticality` map, and it is the checked-in reference in [`examples/mixed-criticality-fixed/`](examples/mixed-criticality-fixed/). It also moves the duplicate disk to `/dev/hd1t179` and trims the largest RAM region to fit. The result is clean:
+`qvm-guard` auto-discovers `host.json` and `workloads.json` in a config directory (override anytime with `--host`, `--workloads`, or `--no-auto`) and prints source-excerpt diagnostics with line numbers and carets:
 
 ```bash
-qvm-guard simulate examples/mixed-criticality-fixed \
-  --host examples/mixed-criticality-fixed/host.json \
-  --workloads examples/mixed-criticality-fixed/workloads.json
+# 1. Capture a real QNX 8.0 target manifest from pidin info / syspage=cluster / syspage=asinfo
+qvm-guard host --from-qnx qnx/runtime/qnx-tier1-console.log --out host.json
+
+# 2. Lint with source snippets (auto-discovers host.json)
+qvm-guard lint examples/mixed-criticality
+
+# 3. Inspect any rule's QNX 8.0 context, bad/good examples, and docs link
+qvm-guard explain QVM004
+qvm-guard explain --list
+
+# 4. Run global multi-pCPU scheduling what-if (auto-discovers host.json + workloads.json)
+qvm-guard simulate examples/mixed-criticality
+
+# 5. Generate self-contained HTML report (optionally paired with a qvm dryrun log)
+qvm-guard report examples/mixed-criticality --html report.html
+qvm-guard verify examples/dryrun-contrast-qnx \
+  --qvm-dryrun-log qnx/runtime/qnx-hypervisor-dryrun-3-vms.log --html verify.html
+
+# 6. Gate PRs / vehicle variants in CI (findings, RAM, placement, and safety-miss deltas)
+qvm-guard diff examples/mixed-criticality examples/mixed-criticality-fixed
+qvm-guard lint examples/mixed-criticality --format sarif > qvm-guard.sarif
+
+# 7. Generate minimal, comment-preserving repairs
+qvm-guard fix examples/mixed-criticality --out fixed/
 ```
 
-**Re-prioritise:** keep both VMs on pCPU 0, put safety above infotainment, and leave room in RAM. Deadlines are met, but QVM004 remains a warning because the safety vCPU still shares a pCPU (and QVM030 remains unless distinct APS partitions are assigned). Use this only if that sharing is explicitly part of the safety case.
+Exit codes: `0` clean/info, `1` warnings, `2` errors/critical (and `simulate` returns `2` on safety-critical deadline misses; `diff` returns `2` on newly introduced errors/criticals or safety-miss regressions).
 
-The fixer is deliberately narrow. It copies the original file and edits only the lines it can justify — affinity, `hostdev`, and `ram` — preserving comments, ordering, and formatting. It only moves vCPUs when QVM004 is present, so a clean config is left untouched. It does not silently rewrite a config or invent pass-through options.
+---
 
-## Scheduling what-if
+## Multi-pCPU Affinity Starvation
 
-Each vCPU gets a periodic workload from `workloads.json` (period, execution time, deadline). The simulator is **tick-based** at 1 µs resolution and schedules globally across host pCPUs:
-
-- highest priority first, preemptive;
-- affinity sets are respected, so a vCPU may migrate only inside its cluster/runmask;
-- equal priority defaults to QNX round-robin (configurable `--rr-quantum-us`, default 4000 µs); explicit `f` is FIFO; `o` is treated as round-robin;
-- a job that completes after its deadline is reported as **late**; one that never completes in the horizon is **unfinished**;
-- `simulate` exits 2 only when a **safety-critical** task misses (when `criticality` is configured).
-
-It is a placement-comparison model, not a QNX timing guarantee. It does not model interrupts, host threads, cache effects, context-switch cost, or the guest scheduler. The report says so.
-
-## SMP and affinity
-
-`examples/affinity-starvation/` is a four-pCPU host where two infotainment vCPUs have affinity `{0,1}` and the safety vCPU is pinned to pCPU 0. Both infotainment vCPUs occupy pCPU 0 and 1, pCPU 3 sits idle, and safety starts 350 µs late and misses its 500 µs deadline on all 10 jobs. The fix moves infotainment to pCPU 1 and 3 and keeps safety on pCPU 0.
+In [`examples/affinity-starvation/`](examples/affinity-starvation/), a 4-pCPU host pins `safety-vm/vCPU0` to pCPU 0 while two higher-priority infotainment vCPUs float across affinity `{0, 1}`. Both infotainment vCPUs occupy pCPU 0 and 1, **pCPU 3 sits idle**, and safety misses **10/10 deadlines**. `qvm-guard fix` isolates infotainment onto pCPUs 1 and 3 and clears every miss:
 
 ```bash
 qvm-guard demo --scenario affinity
@@ -78,134 +112,83 @@ qvm-guard demo --scenario affinity
 
 ![Affinity starvation report](docs/report-affinity.png)
 
-This is the hypervisor placement layer above a thread-level scheduler. It is complementary to a guest task-set analyzer, not a replacement.
+---
 
-## The `qvm dryrun` gap
+## QNX Hypervisor 8.0 Fidelity & Rule Catalog (31 Rules)
 
-`qvm dryrun` initializes one VM and exits. [`examples/dryrun-contrast/`](examples/dryrun-contrast/) contains three files that each lint clean on their own. Together they produce QVM004 (pCPU 0 shared with different priorities), QVM009 twice (the same host physical range and the same host interrupt vector are passed to two VMs), QVM028 (one backing file used by two emulated vdevs), QVM030 (safety/best-effort sharing without APS partitions), and QVM003 on the 2-pCPU host. The three **QNX-runtime copies** in [`examples/dryrun-contrast-qnx/`](examples/dryrun-contrast-qnx/) each passed real per-VM `qvm dryrun` (3/3, exit 0) yet fail the combined system lint — use `qvm-guard verify ... --qvm-dryrun-log qnx/runtime/qnx-hypervisor-dryrun-3-vms.log` or the third scenario in the live sandbox to see the side-by-side verdict.
+Built directly from the QNX Hypervisor 8.0 User's Guide (`docs/evidence.md`):
 
-## Commands
-
-```bash
-qvm-guard host --out host.json                  # starter host manifest
-qvm-guard host --from-qnx qnx-dump.txt --out host.json   # real QNX pidin info/syspage dump
-qvm-guard lint configs/ --host host.json        # text findings
-qvm-guard lint configs/ --format json           # machine-readable
-qvm-guard lint configs/ --format sarif > qvm-guard.sarif
-qvm-guard report configs/ --host host.json --workloads workloads.json \
-  --qvm-dryrun-log qnx-dryrun.log --html report.html
-qvm-guard simulate configs/ --host host.json --workloads workloads.json
-qvm-guard diff before/ after/ --format json     # PR/variant delta gate
-qvm-guard verify configs/ --host host.json --qvm-dryrun-log qnx-dryrun.log
-qvm-guard fix configs/ --host host.json --out fixed/
-```
-
-Exit codes: `0` clean/info, `1` warnings, `2` errors/critical; `simulate` returns 2 for safety-critical misses. `--host` is optional (a synthetic host is derived from the local machine); `--root` enables guest-image existence checks.
-
-### QNX engineering features
-
-- **Real QNX target introspection:** `qvm-guard host --from-qnx <dump>` parses `pidin info`, `pidin syspage=cluster`, and `pidin syspage=asinfo` output (including the captured `qnx/runtime/qnx-tier1-console.log`) into CPUs, clusters, RAM, arch, and `$asinfo_start{}`/`$asinfo_length{}` values.
-- **APS partitions (QVM030):** parses `cpu ... partition <name>` and checks shared pCPUs for missing APS isolation or colliding partition names between safety and best-effort vCPUs.
-- **Peer topology and shared memory (QVM031):** validates guest-to-guest `virtio-net` peers (`/dev/qvm/<vm>/<name>`), one-sided/dangling links, point-to-point host-peer reuse, cross-criticality peers, and `vdev shmem` `create`/`allow`/`deny` restrictions (including ambiguous allow+deny mixes).
-- **`@include` fragments and inline suppressions:** `@common.qvmconf` is expanded relative to the including file with cycle detection. `# qvm-guard: ignore QVM004 -- safety-case-123` (same line or line above a directive) and `--ignore QVM004` suppress without hiding: suppressed findings are still printed in text/JSON/HTML/SARIF reports.
-- **`qvm-guard diff before/ after/`:** reports newly introduced and resolved findings, guest-RAM delta, pCPU placement delta, priority changes, and safety deadline-miss delta (JSON supported). New errors/critical findings or a safety-miss regression return exit code 2.
-- **Unified runtime + static verdict:** `qvm-guard verify` and `report --qvm-dryrun-log` show `Per-VM qvm dryrun: PASS (3/3) | System-level QVM Guard: FAIL (3 critical, ...)` with per-VM log details.
-- **Configurable RR quantum:** `simulate` and `report` accept `--rr-quantum-us` (default 4000 µs); unspecified and `o` policies are round-robin, only explicit `f` is FIFO.
-
-## Rules
+- **Real pass-through vs. emulated backends:** Models `pass loc mem:/io:/pci:/devid:` and `pass intr guest=host_vector` separately from `vdev hostdev` (and respects `<path` read-only sharing). Guest IRQs are treated as per-VM namespaces; only explicit host vectors collide across VMs.
+- **QNX parser semantics:** Bare addresses default to hexadecimal and bare lengths to decimal (`0x`/`0d` override); `@include` fragments with cycle detection; `$env{}`, `$asinfo_start{}`, and `$asinfo_length{}` resolution; `ram`/`rom` before `load`; controller declaration order; last-value-wins shadowing warnings; and x86 vs. ARM vdev checks.
+- **QNX scheduling & IPC:** Unspecified `sched` policy defaults to QNX round-robin (`--rr-quantum-us`, default `4000 µs`; explicit `f` is FIFO; `o` is RR); `cpu ... partition` APS checks (`QVM030`); `virtio-net peer` topology and `vdev shmem` `create`/`allow`/`deny` checks (`QVM031`).
+- **QNX official example compatibility:** QNX's documented `.qvmconf` example ([`examples/qnx-docs/qnx8-x86_64-guest.qvmconf`](examples/qnx-docs/qnx8-x86_64-guest.qvmconf)) lints cleanly with `0` critical/error/warning findings.
 
 | ID | Severity | Rule |
 |---|---|---|
 | QVM001 | error | `system` must be present and first |
 | QVM002 | error | `ram`/`rom` before `load` |
 | QVM003 | warning | vCPU count exceeds host pCPU count |
-| QVM004 | critical/warning | vCPUs share a pCPU; critical for an unsafe priority order, warning for other sharing or unspecified safety priority |
+| QVM004 | critical/warning | vCPUs share a pCPU (critical on unsafe priority order, warning on other sharing) |
 | QVM005 | error | undefined cluster or out-of-range runmask |
-| QVM006 | error | priority outside 1–255 |
+| QVM006 | error | scheduling priority outside 1–255 |
 | QVM007 | error | guest memory regions overlap inside one VM |
 | QVM008 | error | guest RAM exceeds host budget (after `reserve_bytes`) |
-| QVM009 | critical | host range, PCI function, interrupt vector, or device ID passed to multiple VMs |
-| QVM010 | warning | pass-through resource duplicated inside one VM |
+| QVM009 | critical | host range, PCI function, host IRQ vector, or Device ID passed to multiple VMs |
+| QVM010 | warning | pass-through resource or backing file duplicated inside one VM |
 | QVM011 | error | vdev MMIO regions overlap inside one VM |
 | QVM012 | error | `intr` references an undefined controller |
-| QVM013 | warning | guest image path does not exist |
+| QVM013 | warning | guest image path does not exist (with `--root`) |
 | QVM014 | warning | duplicate vdev name |
-| QVM015 | info | unknown vdev type (checks skipped) |
-| QVM016 | info | no `cpu` entries; qvm creates one vCPU |
+| QVM015 | info | unknown vdev type (preserved; type-specific checks skipped) |
+| QVM016 | info | no `cpu` entries (`qvm` creates one default vCPU) |
 | QVM017 | warning | floating vCPUs exceed host pCPUs |
-| QVM018 | warning | hostdev missing from the host manifest |
+| QVM018 | warning | `hostdev` missing from host manifest |
 | QVM019 | error | duplicate VM name across files |
 | QVM020 | error | duplicate `name` option in one vdev |
-| QVM021 | error | parser error |
-| QVM022 | warning | repeated option in one context; QVM Guard assumes the last value wins |
+| QVM021 | error | parser error (unexpected token, missing or cyclic `@include`) |
+| QVM022 | warning | repeated scalar option shadowed in the same context |
 | QVM023 | error | `intr` references a controller declared later |
-| QVM024 | error | x86-only vdev on an ARM host |
-| QVM025 | error | ARM-only vdev on an x86 host |
+| QVM024 | error | x86-only vdev on an ARM (`aarch64`) host |
+| QVM025 | error | ARM-only vdev on an x86 (`x86_64`) host |
 | QVM026 | warning | unresolved `$env{}` / `$asinfo_start{}` / `$asinfo_length{}` |
 | QVM027 | error | malformed numeric value |
-| QVM028 | warning | two VMs use the same host file as an emulated vdev backend |
-| QVM029 | error | vdev/pass guest range overlaps guest RAM/ROM, or RAM overlaps the x86 LAPIC |
-| QVM030 | warning/error | safety + best-effort share a pCPU without explicit APS partitions, or partition names collide on a shared pCPU |
-| QVM031 | error/warning | unresolved/one-sided/multi-VM virtio-net peer topology, cross-criticality peer, or ambiguous shmem allow/deny policy |
+| QVM028 | warning | two VMs share a writable host backing file for emulated vdevs |
+| QVM029 | error | vdev/pass guest mapping overlaps guest RAM/ROM, or RAM overlaps x86 LAPIC (`0xfee00000`) |
+| QVM030 | warning/error | safety + best-effort share a pCPU without distinct APS partitions |
+| QVM031 | error/warning | broken/one-sided/multi-VM `virtio-net peer`, cross-criticality peer, or mixed `shmem` allow/deny |
 
-The rule-by-rule QNX mapping is in [`docs/evidence.md`](docs/evidence.md); architecture notes are in [`docs/design.md`](docs/design.md).
+Run `qvm-guard explain <RULE>` for detailed QNX context and examples for any rule, or see [`docs/evidence.md`](docs/evidence.md) and [`docs/design.md`](docs/design.md).
 
-## QNX 8.0 fidelity
+---
 
-- **Pass-through is real assignment, not a vdev.** `pass loc mem:region,length,flags[=host]`, `pass loc pci:…`, and `pass intr guest[,u][=host_vector]` are parsed and modeled. QVM009 flags overlapping host ranges and duplicate host vectors across VMs. A shared `vdev … hostdev` is an emulated backend file, so it produces QVM028 (warning), not a fake “passthrough” error. Read-only `<path` sharing is accepted.
-- **Radix:** a bare address is hexadecimal, a bare length is decimal; `0x`/`0d` override either. Malformed numbers are QVM027.
-- **Declaration order:** `ram`/`rom` must precede `load`, and an `intr` controller should be declared before the device that references it (QVM023). This is checked as ordering, not as a claim about qvm's parser implementation.
-- **Repeated options:** QVM Guard assumes the last scalar value in a context wins and warns (QVM022), rather than silently choosing.
-- **Substitutions:** `$env{var}`, `$asinfo_start{name}`, and `$asinfo_length{name}` are resolved from the environment or `host.json`; unresolved tokens are QVM026.
-- **Architecture:** x86-only vdevs (`8259`, `ioapic`, `hpet`, `mc146818`, `pckeyboard`) on ARM and ARM-only vdevs (`gic`, `pl011`) on x86 are errors.
-- **Host budget:** `reserve_bytes` in `host.json` is subtracted before QVM008 and the fixer trims RAM in MiB-aligned steps. The synthetic host reserves 1 GiB.
+## QNX 8.0 Runtime Proof & Verification
 
-QNX's documented VM configuration example is a compatibility fixture in [`examples/qnx-docs/`](examples/qnx-docs/); it lints with no critical, error, or warning findings.
-
-## Verification
+- **Tier 1 — Real QNX 8.0 Target Boot:** Built a QNX 8.0 x86_64 target image with QNX SDP 8.0, booted under QEMU, and captured `uname`, `pidin info`, and `pidin ar` ([`qnx/runtime/qnx-tier1-console.log`](qnx/runtime/qnx-tier1-console.log) — also directly ingestible via `qvm-guard host --from-qnx`).
+- **Tier 2 — Real QNX Hypervisor 8.0 (`qvm-check` + 3-VM `qvm dryrun`):** Booted QNX Hypervisor 8.0 on a nested-KVM runner; `qvm-check` exited `0` (`virtualization:enabled`), QNX's built-in sample config passed `qvm dryrun`, and all three runtime-adapted VMs in [`examples/dryrun-contrast-qnx/`](examples/dryrun-contrast-qnx/) passed `qvm dryrun` (`Exiting: dryrun complete`, exit `0`): [`qnx-hypervisor-check.log`](qnx/runtime/qnx-hypervisor-check.log), [`qnx-hypervisor-dryrun-sample.log`](qnx/runtime/qnx-hypervisor-dryrun-sample.log), [`qnx-hypervisor-dryrun-3-vms.log`](qnx/runtime/qnx-hypervisor-dryrun-3-vms.log).
+- **Automated Verification:** **100 unit tests** (including a 1:1 failing/passing fixture matrix for all 31 rules) and fixed-seed fuzzing over **1,000,000 parser inputs + 10,000 model inputs with 0 crashes**. Full log in [`docs/verification.md`](docs/verification.md).
 
 ```bash
 python3 -m unittest discover -s tests -v
 make fuzz
 ```
 
-- **93 tests** cover the parser (including `@include` and suppressions), pass-through model, 31-rule matrix, APS/peer/shmem checks, scheduling, affinity/migration, fixer, CLI (`diff`, `verify`, `--ignore`), QNX host introspection, QNX's documented example, and the dryrun contrast.
-- **Every rule** QVM001–QVM031 has a minimal failing and passing fixture in `tests/test_rule_matrix.py`.
-- **Fuzzing:** fixed-seed runs over 1,000,000 parser inputs and 10,000 model inputs with 0 crashes.
-- **SARIF 2.1.0** output works with GitHub Code Scanning and other SARIF consumers.
+---
 
-Observed commands and outputs are in [`docs/verification.md`](docs/verification.md).
+## Scope & Validation Boundaries
 
-## Runtime evidence and status
+> QVM Guard is a deterministic, host-side pre-flight analyzer and placement-comparison simulator.
+> - **Scheduling model:** 1 µs tick-based global fixed-priority preemptive vCPU model with affinity and QNX round-robin defaults. It intentionally excludes hardware interrupts, host service threads, cache/bus contention, context-switch overhead, APS budget enforcement, and guest-internal schedulers — use it to catch placement flaws before boot, alongside on-target `tracelogger` / QNX System Profiler measurement.
+> - **Cross-VM QVM004 extension:** QNX documents the same-pCPU starvation hazard for vCPUs within one VM; extending that check across co-hosted VMs is QVM Guard's system-level design choice.
+> - **Examples & licensing:** Demo guest image placeholders exist to verify `load` paths; the runtime-tested `dryrun-contrast-qnx/` copies adapt guest memory and host paths for the QEMU QNX host while preserving the cross-VM collisions. No proprietary QNX binaries are redistributed in this repository or its releases.
 
-QVM Guard is a host-side analyzer. The static lint, report, fixer, and scheduler need no QNX runtime, and the demo does not boot a guest.
+---
 
-**Tier 1 QNX evidence is captured:** QNX SDP 8.0 built a QNX 8.0 target image, and that image booted under QEMU TCG on 2026-12-13. The target ran `uname`, `pidin info`, and `pidin ar`; the console transcript is [`qnx/runtime/qnx-tier1-console.log`](qnx/runtime/qnx-tier1-console.log).
+## Codelab (15-Minute Hands-On Tutorial)
 
-The QNX Hypervisor host was also booted on a free GitHub Actions nested-KVM runner. **`qvm-check` passed**, and three **QNX-runtime copies** in [`examples/dryrun-contrast-qnx/`](examples/dryrun-contrast-qnx/) passed `qvm dryrun`:
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Neighhhh/qvm-guard/blob/main/codelab/QVM_Guard_Colab.ipynb)
 
-```
-qvm-check exit: 0
-virtualization:enabled
-== qvm dryrun: safety
-Exiting: dryrun complete
-qvm dryrun exit: 0
-== qvm dryrun: infotainment
-Exiting: dryrun complete
-qvm dryrun exit: 0
-== qvm dryrun: cluster
-Exiting: dryrun complete
-qvm dryrun exit: 0
-```
+[`codelab/README.md`](codelab/README.md) teaches how QNX Hypervisor maps vCPUs to host threads, walks through the 90%-utilization deadline miss and both fixes, and includes two hands-on **"Try It Yourself"** challenges (`affinity-starvation` and `dryrun-contrast-qnx` + SARIF CI export). The [Colab notebook](codelab/QVM_Guard_Colab.ipynb) ships with pre-rendered outputs so you can inspect every result right on GitHub or run it live in one click.
 
-Transcripts: [`qnx-hypervisor-check.log`](qnx/runtime/qnx-hypervisor-check.log), [`qnx-hypervisor-dryrun-sample.log`](qnx/runtime/qnx-hypervisor-dryrun-sample.log), and [`qnx-hypervisor-dryrun-3-vms.log`](qnx/runtime/qnx-hypervisor-dryrun-3-vms.log).
-
-The runtime copies use the QNX host's low guest-memory layout and controller-qualified `pass intr` syntax; the static examples use the synthetic host layout. The GCP/board path remains documented in [`qnx/runtime/gcp-nested.md`](qnx/runtime/gcp-nested.md). QNX binaries are **not** redistributed in this repository or its releases; the manual QNX Hypervisor workflow accepts a private image URL via repository secrets.
-
-- Category: **Developer Tooling & Host Tools**
-- Bonus target: **Best Codelab / Tutorial**
-- License: MIT
-
-## Codelab
-
-[`codelab/README.md`](codelab/README.md) walks through the priority-inversion failure and both fixes in about 15 minutes, with two hands-on "Try It Yourself" checkpoints. The [Google Colab notebook](codelab/QVM_Guard_Colab.ipynb) is saved with pre-rendered outputs (findings, text Gantt, diff, SARIF summary) so you can read it on GitHub without running anything; click the badge at the top to run it in Colab with no local install.
+- **Category:** Developer Tooling & Host Tools
+- **Bonus Track:** Best Codelab / Tutorial
+- **License:** MIT

@@ -252,9 +252,10 @@ The runtime copies differ from the synthetic examples in guest-memory layout, co
 ```bash
 qvm-guard host --out host.json                  # starter host manifest from this machine
 qvm-guard host --from-qnx qnx-dump.txt --out host.json   # QNX pidin info/syspage dump
-qvm-guard lint my-vm.qvmconf --host my-host.json --root /vm/images
-qvm-guard simulate my-vm.qvmconf --host my-host.json --workloads my-workloads.json
-qvm-guard report my-vm.qvmconf --host my-host.json --qvm-dryrun-log dryrun.log --html report.html
+qvm-guard lint configs/                         # auto-discovers host.json + renders source snippets
+qvm-guard explain QVM004                        # QNX 8.0 context, bad/good examples, docs link
+qvm-guard simulate configs/                     # auto-discovers host.json + workloads.json
+qvm-guard report configs/ --qvm-dryrun-log dryrun.log --html report.html
 qvm-guard diff before/ after/ --format json
 ```
 

@@ -9,6 +9,7 @@ from pathlib import Path
 from . import __version__
 from .diff import build_diff, diff_exit_code, render_diff_text
 from .dryrun import load_dryrun_log, parse_dryrun_log
+from .explain import RULE_DOCS, get_rule_doc, render_explain_text, render_rules_list
 from .fixer import write_fixed
 from .host import load_host, parse_qnx_dump, write_host_manifest
 from .model import build_system
@@ -45,11 +46,47 @@ def _load_paths(paths: list[str]) -> list[Path]:
     return files
 
 
+def _common_dir(paths: list[str]) -> Path | None:
+    dirs: set[Path] = set()
+    for raw in paths:
+        path = Path(raw)
+        if path.is_dir():
+            dirs.add(path.resolve())
+        elif path.is_file():
+            dirs.add(path.parent.resolve())
+        else:
+            return None
+    return next(iter(dirs)) if len(dirs) == 1 else None
+
+
+def _discover_companion(paths: list[str], filename: str, disabled: bool = False) -> Path | None:
+    if disabled:
+        return None
+    common = _common_dir(paths)
+    if common is None:
+        return None
+    candidate = common / filename
+    return candidate if candidate.is_file() else None
+
+
 def _build(args):
-    host = load_host(Path(args.host) if args.host else None)
+    no_auto = bool(getattr(args, "no_auto", False))
+    host_path = Path(args.host) if args.host else _discover_companion(args.paths, "host.json", no_auto)
+    args._resolved_host = str(host_path) if host_path and not args.host else None
+    host = load_host(host_path)
     root = Path(args.root) if getattr(args, "root", None) else None
     files = _load_paths(args.paths)
     return build_system(files, host, root)
+
+
+def _resolve_workloads_path(args) -> str | None:
+    explicit = getattr(args, "workloads", None)
+    if explicit:
+        return explicit
+    discovered = _discover_companion(
+        args.paths, "workloads.json", bool(getattr(args, "no_auto", False))
+    )
+    return str(discovered) if discovered else None
 
 
 def _print_summary(findings) -> None:
@@ -98,7 +135,14 @@ def _cmd_lint(args) -> int:
     elif args.format == "sarif":
         print(render_sarif(system, active, suppressed))
     else:
-        print(render_text(system, active, suppressed=suppressed))
+        print(
+            render_text(
+                system,
+                active,
+                suppressed=suppressed,
+                host_source=getattr(args, "_resolved_host", None),
+            )
+        )
     return exit_code(active)
 
 
@@ -126,7 +170,7 @@ def _cmd_report(args) -> int:
     findings, suppressed = _lint_for_args(system, args)
     simulation = _build_simulation(
         system,
-        getattr(args, "workloads", None),
+        _resolve_workloads_path(args),
         getattr(args, "horizon_us", None),
         getattr(args, "rr_quantum_us", None),
     )
@@ -149,11 +193,14 @@ def _cmd_report(args) -> int:
 
 def _cmd_simulate(args) -> int:
     system = _build(args)
+    workloads_path = _resolve_workloads_path(args)
     simulation = _build_simulation(
-        system, args.workloads, args.horizon_us, getattr(args, "rr_quantum_us", None)
+        system, workloads_path, args.horizon_us, getattr(args, "rr_quantum_us", None)
     )
     if simulation is None:
-        raise ValueError("--workloads is required for simulate")
+        raise ValueError(
+            "--workloads is required (no workloads.json found in the target directory)"
+        )
     if args.format == "json":
         print(json.dumps(simulation.to_dict(), indent=2))
     else:
@@ -167,7 +214,7 @@ def _cmd_fix(args) -> int:
     system = _build(args)
     findings = lint(system)
     print("Before fix:")
-    print(render_text(system, findings))
+    print(render_text(system, findings, host_source=getattr(args, "_resolved_host", None)))
     print()
 
     result = write_fixed(system, Path(args.out))
@@ -268,7 +315,7 @@ def _cmd_verify(args) -> int:
     dryrun = load_dryrun_log(Path(args.qvm_dryrun_log))
     simulation = _build_simulation(
         system,
-        getattr(args, "workloads", None),
+        _resolve_workloads_path(args),
         getattr(args, "horizon_us", None),
         getattr(args, "rr_quantum_us", None),
     )
@@ -276,7 +323,14 @@ def _cmd_verify(args) -> int:
     print("QVM Guard verification")
     print(verdict)
     print()
-    print(render_text(system, findings, suppressed=suppressed))
+    print(
+        render_text(
+            system,
+            findings,
+            suppressed=suppressed,
+            host_source=getattr(args, "_resolved_host", None),
+        )
+    )
     if simulation is not None:
         print()
         print(render_simulation_text(simulation))
@@ -288,6 +342,22 @@ def _cmd_verify(args) -> int:
     if not dryrun.ok:
         return 2
     return exit_code(findings)
+
+
+def _cmd_explain(args) -> int:
+    if args.list or not args.rule:
+        if args.format == "json":
+            payload = [RULE_DOCS[key].to_dict() for key in sorted(RULE_DOCS)]
+            print(json.dumps(payload, indent=2))
+        else:
+            print(render_rules_list())
+        return 0
+    doc = get_rule_doc(args.rule)
+    if args.format == "json":
+        print(json.dumps(doc.to_dict(), indent=2))
+    else:
+        print(render_explain_text(doc.rule_id))
+    return 0
 
 
 def _cmd_host(args) -> int:
@@ -365,8 +435,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     lint_parser = subparsers.add_parser("lint", help="validate .qvmconf files")
     lint_parser.add_argument("paths", nargs="+", help=".qvmconf files or directories")
-    lint_parser.add_argument("--host", help="host resource manifest (JSON)")
+    lint_parser.add_argument("--host", help="host resource manifest (JSON; auto-discovers host.json)")
     lint_parser.add_argument("--root", help="root directory for guest image checks")
+    lint_parser.add_argument("--no-auto", action="store_true", help="disable host.json auto-discovery")
     lint_parser.add_argument("--format", choices=("text", "json", "sarif"), default="text")
     lint_parser.add_argument(
         "--ignore",
@@ -379,10 +450,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     report_parser = subparsers.add_parser("report", help="write a static HTML topology report")
     report_parser.add_argument("paths", nargs="+", help=".qvmconf files or directories")
-    report_parser.add_argument("--host", help="host resource manifest (JSON)")
+    report_parser.add_argument("--host", help="host resource manifest (JSON; auto-discovers host.json)")
     report_parser.add_argument("--root", help="root directory for guest image checks")
+    report_parser.add_argument("--no-auto", action="store_true", help="disable host.json/workloads.json auto-discovery")
     report_parser.add_argument("--html", default="qvm-guard-report.html", help="output HTML path")
-    report_parser.add_argument("--workloads", help="workload JSON for the scheduling what-if")
+    report_parser.add_argument("--workloads", help="workload JSON (auto-discovers workloads.json)")
     report_parser.add_argument("--horizon-us", type=int, help="override the simulation horizon")
     report_parser.add_argument(
         "--rr-quantum-us",
@@ -405,9 +477,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     simulate_parser = subparsers.add_parser("simulate", help="run the deadline scheduling what-if")
     simulate_parser.add_argument("paths", nargs="+", help=".qvmconf files or directories")
-    simulate_parser.add_argument("--host", help="host resource manifest (JSON)")
+    simulate_parser.add_argument("--host", help="host resource manifest (JSON; auto-discovers host.json)")
     simulate_parser.add_argument("--root", help="root directory for guest image checks")
-    simulate_parser.add_argument("--workloads", required=True, help="workload JSON")
+    simulate_parser.add_argument("--no-auto", action="store_true", help="disable host.json/workloads.json auto-discovery")
+    simulate_parser.add_argument("--workloads", help="workload JSON (auto-discovers workloads.json)")
     simulate_parser.add_argument("--horizon-us", type=int, help="override the simulation horizon")
     simulate_parser.add_argument(
         "--rr-quantum-us",
@@ -420,8 +493,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     fix_parser = subparsers.add_parser("fix", help="write repaired configs and a minimal diff")
     fix_parser.add_argument("paths", nargs="+", help=".qvmconf files or directories")
-    fix_parser.add_argument("--host", help="host resource manifest (JSON)")
+    fix_parser.add_argument("--host", help="host resource manifest (JSON; auto-discovers host.json)")
     fix_parser.add_argument("--root", help="root directory for guest image checks")
+    fix_parser.add_argument("--no-auto", action="store_true", help="disable host.json auto-discovery")
     fix_parser.add_argument("--out", default="qvm-guard-fixed", help="output directory")
     fix_parser.set_defaults(func=_cmd_fix)
 
@@ -459,8 +533,9 @@ def build_parser() -> argparse.ArgumentParser:
         "verify", help="combine static QVM Guard lint with a qvm dryrun log"
     )
     verify_parser.add_argument("paths", nargs="+", help=".qvmconf files or directories")
-    verify_parser.add_argument("--host", help="host resource manifest (JSON)")
+    verify_parser.add_argument("--host", help="host resource manifest (JSON; auto-discovers host.json)")
     verify_parser.add_argument("--root", help="root directory for guest image checks")
+    verify_parser.add_argument("--no-auto", action="store_true", help="disable host.json/workloads.json auto-discovery")
     verify_parser.add_argument(
         "--qvm-dryrun-log",
         required=True,
@@ -483,6 +558,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="suppress findings by rule id (repeatable)",
     )
     verify_parser.set_defaults(func=_cmd_verify)
+
+    explain_parser = subparsers.add_parser(
+        "explain", help="explain a rule with QNX Hypervisor context and examples"
+    )
+    explain_parser.add_argument("rule", nargs="?", help="rule ID (for example QVM004 or 4)")
+    explain_parser.add_argument("--list", action="store_true", help="list all rules by category")
+    explain_parser.add_argument("--format", choices=("text", "json"), default="text")
+    explain_parser.set_defaults(func=_cmd_explain)
 
     host_parser = subparsers.add_parser("host", help="generate a starter host manifest")
     host_parser.add_argument("--out", default="host.json", help="output JSON path")

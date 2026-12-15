@@ -19,4 +19,8 @@ jobs:
       - name: Lint documented QNX example
         run: PYTHONPATH=src python -m qvm_guard lint examples/qnx-docs/qnx8-x86_64-guest.qvmconf
       - name: Simulate fixed example
-        run: PYTHONPATH=src python -m qvm_guard simulate examples/mixed-criticality-fixed --host examples/mixed-criticality-fixed/host.json --workloads examples/mixed-criticality-fixed/workloads.json
+        run: PYTHONPATH=src python -m qvm_guard simulate examples/mixed-criticality-fixed
+      - name: Verify explain and diff CLI
+        run: |
+          PYTHONPATH=src python -m qvm_guard explain QVM004
+          PYTHONPATH=src python -m qvm_guard diff examples/mixed-criticality examples/mixed-criticality-fixed

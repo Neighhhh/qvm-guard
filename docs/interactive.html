@@ -98,11 +98,16 @@ input { min-width:0; }
 .diff .plus { color:#3fb950; }
 .diff .hunk { color:var(--info); }
 .diff .meta { color:var(--muted); }
+.table-wrap { overflow-x:auto; border:1px solid var(--border); border-radius:9px; background:var(--panel); }
 table { width:100%; border-collapse:collapse; background:var(--panel); border:1px solid var(--border); border-radius:9px; overflow:hidden; }
-th,td { text-align:left; padding:7px 9px; border-bottom:1px solid var(--border); font-size:12px; }
+.table-wrap table { border:none; border-radius:0; }
+th,td { text-align:left; padding:7px 8px; border-bottom:1px solid var(--border); font-size:12px; }
+table.tasks th, table.tasks td { white-space:nowrap; }
 th { background:var(--panel2); color:var(--muted); font-size:10px; text-transform:uppercase; letter-spacing:.08em; }
 tr:last-child td { border-bottom:none; }
 tr.miss td { background:rgba(248,81,73,.08); }
+.crit-tag { display:inline-block; margin-left:6px; padding:0 5px; border-radius:4px; font-size:10px;
+  font-weight:600; color:var(--safety); background:rgba(210,153,34,.14); border:1px solid rgba(210,153,34,.35); }
 .drawer { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:12px 14px; margin:0 0 18px; }
 .drawer.hidden { display:none; }
 .drawer-head { display:flex; justify-content:space-between; gap:12px; align-items:flex-start; margin-bottom:9px; }
@@ -167,9 +172,6 @@ footer { margin-top:32px; color:var(--muted); font-size:12px; border-top:1px sol
       </div>
       <div id="callout" class="callout"></div>
 
-      <h2>Live lint findings <span id="lint-summary" class="muted small" style="font-weight:400"></span></h2>
-      <div id="findings" class="findings-panel"></div>
-
       <h2>vCPU schedule</h2>
       <div class="gantt">
         <div class="gantt-axis"><span>0 ms</span><span>5 ms</span><span>10 ms</span></div>
@@ -177,11 +179,16 @@ footer { margin-top:32px; color:var(--muted); font-size:12px; border-top:1px sol
         <div id="legend" class="legend"></div>
       </div>
 
+      <h2>Live lint findings <span id="lint-summary" class="muted small" style="font-weight:400"></span></h2>
+      <div id="findings" class="findings-panel"></div>
+
       <h2>Per-vCPU result</h2>
-      <table>
-        <thead><tr><th>VM / vCPU</th><th>pCPU</th><th>Prio</th><th>Partition</th><th>Exec</th><th>On time</th><th>Late</th><th>Unfinished</th><th>Deadline misses</th><th>Max response</th></tr></thead>
-        <tbody id="tasks"></tbody>
-      </table>
+      <div class="table-wrap">
+        <table class="tasks">
+          <thead><tr><th>VM / vCPU</th><th>pCPU</th><th>Prio</th><th>Partition</th><th>Exec</th><th>On time</th><th>Late</th><th>Unfinished</th><th>Misses</th><th>Max resp</th></tr></thead>
+          <tbody id="tasks"></tbody>
+        </table>
+      </div>
     </div>
 
     <div>
@@ -1676,7 +1683,8 @@ vdev virtio-blk
   function renderTasks() {
     const body = simResult.tasks.map((t) => {
       const pcpu = t.pcpu === null ? "affinity " + t.affinity.join(",") : "pCPU " + t.pcpu;
-      return `<tr class="${t.missed ? "miss" : ""}"><td>${escapeHtml(t.vm)}/vCPU${t.vcpu}</td><td>${escapeHtml(pcpu)}</td><td>${t.prio}</td><td>${escapeHtml(t.partition || "—")}</td><td>${t.exec} us</td><td>${t.onTime}</td><td>${t.late}</td><td>${t.unfinished}</td><td>${t.missed}</td><td>${t.maxResponse} us</td></tr>`;
+      const tag = t.criticality === "safety" ? `<span class="crit-tag">safety</span>` : "";
+      return `<tr class="${t.missed ? "miss" : ""}"><td>${escapeHtml(t.vm)}/vCPU${t.vcpu}${tag}</td><td>${escapeHtml(pcpu)}</td><td>${t.prio}</td><td>${escapeHtml(t.partition || "—")}</td><td>${t.exec} us</td><td>${t.onTime}</td><td>${t.late}</td><td>${t.unfinished}</td><td>${t.missed}</td><td>${t.maxResponse} us</td></tr>`;
     }).join("");
     document.getElementById("tasks").innerHTML = body || `<tr><td colspan="10" class="muted">No vCPUs configured.</td></tr>`;
   }

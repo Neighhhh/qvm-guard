@@ -1,6 +1,6 @@
 PYTHON ?= python3
 
-.PHONY: test demo lint report fix clean
+.PHONY: test demo fuzz lint report fix clean
 
 test:
 	$(PYTHON) -m unittest discover -s tests -v

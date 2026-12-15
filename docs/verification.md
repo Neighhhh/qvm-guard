@@ -53,11 +53,11 @@ python3 -m unittest discover -s tests -q
 Observed:
 
 ```
-Ran 93 tests
+Ran 100 tests
 OK
 ```
 
-`tests/test_rule_matrix.py` has one minimal failing fixture and one minimal passing fixture for every rule, QVM001 through QVM031. `tests/test_pass_through.py` separately covers block and inline `pass` parsing, overlapping host ranges, duplicate host vectors, per-VM guest IRQ numbers, and the QVM028-vs-QVM009 distinction. `tests/test_qvm029.py`, `tests/test_qnx_host.py`, and `tests/test_p1.py` cover QVM029 memory conflicts, QNX `pidin` introspection, `@include`, inline/CLI suppressions, APS/peer/shmem rules, `diff`, `verify`, and dryrun log parsing.
+`tests/test_rule_matrix.py` has one minimal failing fixture and one minimal passing fixture for every rule, QVM001 through QVM031. `tests/test_pass_through.py` separately covers block and inline `pass` parsing, overlapping host ranges, duplicate host vectors, per-VM guest IRQ numbers, and the QVM028-vs-QVM009 distinction. `tests/test_ux.py` covers `qvm-guard explain` across all 31 rules, `host.json`/`workloads.json` auto-discovery, source-snippet diagnostics, and the HTML verdict banner. `tests/test_qvm029.py`, `tests/test_qnx_host.py`, and `tests/test_p1.py` cover QVM029 memory conflicts, QNX `pidin` introspection, `@include`, inline/CLI suppressions, APS/peer/shmem rules, `diff`, `verify`, and dryrun log parsing.
 
 ## Parser and model fuzzing
 
