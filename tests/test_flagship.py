@@ -270,6 +270,15 @@ class SmartFixerScaffoldStudioTests(unittest.TestCase):
         self.assertEqual(preview["remaining_summary"]["error"], 0)
         self.assertTrue(preview["diff"].strip())
 
+        aps_preview = preview_workspace_fix(
+            configs=configs, host_text=host_text, strategy="aps", root=MIXED
+        )
+        aps_analysis = analyze_workspace_payload(
+            configs=aps_preview["configs"], host_text=host_text, workloads_text=wl_text, root=MIXED
+        )
+        self.assertEqual(aps_analysis["simulation"]["summary"]["safety_missed"], 0)
+        self.assertEqual(aps_analysis["simulation"]["summary"]["missed"], 0)
+
         code, watch_out, _ = run_cli(["watch", str(MIXED), "--once"])
         self.assertEqual(code, 0)
         self.assertIn("[watch]", watch_out)
@@ -278,6 +287,16 @@ class SmartFixerScaffoldStudioTests(unittest.TestCase):
         action_text = (REPO_ROOT / "action.yml").read_text(encoding="utf-8")
         self.assertIn("using: \"composite\"", action_text)
         self.assertIn("qvm-guard.sarif", action_text)
+
+    def test_diff_markdown_output(self) -> None:
+        fixed = REPO_ROOT / "examples" / "mixed-criticality-fixed"
+        code, out, err = run_cli(["diff", str(MIXED), str(fixed), "--format", "markdown"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("## QVM Guard Diff — **PASS**", out)
+        self.assertIn("| Safety-critical misses | 10 | 0 | -10 |", out)
+        self.assertIn("### Resolved Findings", out)
+        self.assertIn("### pCPU Placement Changes", out)
+        self.assertIn("`infotainment-vm/vCPU0`", out)
 
 
 if __name__ == "__main__":

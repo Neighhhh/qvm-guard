@@ -7,23 +7,50 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install package
+        run: python -m pip install .
+      - name: Verify installed CLI entry point
+        run: qvm-guard --version
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+      - name: Demo
+        run: qvm-guard demo --out demo-out
+      - name: Lint documented QNX example
+        run: qvm-guard lint examples/qnx-docs/qnx8-x86_64-guest.qvmconf
+      - name: Simulate fixed example
+        run: qvm-guard simulate examples/mixed-criticality-fixed
+      - name: Verify explain, diff (text & markdown), and init CLI
+        run: |
+          qvm-guard explain QVM004
+          qvm-guard diff examples/mixed-criticality examples/mixed-criticality-fixed
+          qvm-guard diff examples/mixed-criticality examples/mixed-criticality-fixed --format markdown
+          qvm-guard init /tmp/ci-arm64 --board automotive-arm64
+          qvm-guard lint /tmp/ci-arm64 --root /tmp/ci-arm64
+          qvm-guard simulate /tmp/ci-arm64
+
+  action-smoke:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Unit tests
-        run: python -m unittest discover -s tests -v
-      - name: Demo
-        run: PYTHONPATH=src python -m qvm_guard demo --out demo-out
-      - name: Lint documented QNX example
-        run: PYTHONPATH=src python -m qvm_guard lint examples/qnx-docs/qnx8-x86_64-guest.qvmconf
-      - name: Simulate fixed example
-        run: PYTHONPATH=src python -m qvm_guard simulate examples/mixed-criticality-fixed
-      - name: Verify explain, diff, and init CLI
+      - name: Dogfood bundled GitHub Action on fixed example
+        uses: ./
+        with:
+          paths: examples/mixed-criticality-fixed
+          workloads: examples/mixed-criticality-fixed/workloads.json
+          sarif-output: ci-smoke.sarif
+          html-output: ci-smoke.html
+      - name: Verify action artifacts
         run: |
-          PYTHONPATH=src python -m qvm_guard explain QVM004
-          PYTHONPATH=src python -m qvm_guard diff examples/mixed-criticality examples/mixed-criticality-fixed
-          PYTHONPATH=src python -m qvm_guard init /tmp/ci-arm64 --board automotive-arm64
-          PYTHONPATH=src python -m qvm_guard lint /tmp/ci-arm64 --root /tmp/ci-arm64
-          PYTHONPATH=src python -m qvm_guard simulate /tmp/ci-arm64
+          test -s ci-smoke.sarif
+          test -s ci-smoke.html

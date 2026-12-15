@@ -1,6 +1,9 @@
 # QVM Guard
 
+[![CI](https://github.com/Neighhhh/qvm-guard/actions/workflows/test.yml/badge.svg)](https://github.com/Neighhhh/qvm-guard/actions/workflows/test.yml)
+[![Live Sandbox](https://img.shields.io/badge/Live%20Sandbox-GitHub%20Pages-2ea44f)](https://neighhhh.github.io/qvm-guard/)
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Neighhhh/qvm-guard/blob/main/codelab/QVM_Guard_Colab.ipynb)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 **Catch the QNX Hypervisor configuration bug — and the cross-VM deadline miss it causes — before the target boots.**
 
@@ -8,7 +11,7 @@ In a mixed-criticality QNX Hypervisor 8.0 automotive cockpit, separate teams own
 
 **QVM Guard** validates the *entire* hypervisor system on the host in milliseconds, simulates global multi-pCPU scheduling (including **QNX APS sliding-window budgets**, **QNX Sporadic Server**, and **analytical WCRT/slack**), renders interactive **SVG topology graphs & guest-physical address maps**, runs a local web workbench (`qvm-guard studio`), scaffolds clean board configs (`qvm-guard init`), generates minimal comment-preserving diffs, and emits SARIF 2.1.0 for CI — with **zero runtime dependencies**.
 
-**Try it live (zero install, runs offline in browser):** [Interactive Scheduling & Lint Sandbox](https://neighhhh.github.io/qvm-guard/) — drag priorities, affinity, or live **QNX APS 70/30** budgets, watch red deadline cutoffs and the Gantt chart recompute, inspect guest-physical memory maps, click any `QVMxxx` badge for QNX 8.0 context, or paste/upload your own `.qvmconf` files and download a unified patch.
+**Try it live (zero install, runs offline in browser):** [Interactive Scheduling & Lint Sandbox](https://neighhhh.github.io/qvm-guard/) — drag priorities, affinity, or live **QNX APS 70/30** budgets, watch red deadline cutoffs, the Gantt chart, the **3-column System Resource Topology graph**, and **guest-physical memory maps** recompute live, click any `QVMxxx` badge for QNX 8.0 context, or paste/upload your own `.qvmconf` files and download a unified patch.
 
 [![Interactive QVM Guard sandbox](docs/interactive.png)](https://neighhhh.github.io/qvm-guard/)
 
@@ -100,12 +103,15 @@ qvm-guard verify examples/dryrun-contrast-qnx \
 
 # 8. Gate PRs / vehicle variants in CI (findings, RAM, placement, and safety-miss deltas)
 qvm-guard diff examples/mixed-criticality examples/mixed-criticality-fixed
+qvm-guard diff examples/mixed-criticality examples/mixed-criticality-fixed --format markdown
 qvm-guard lint examples/mixed-criticality --format sarif > qvm-guard.sarif
 
 # 9. Preview or write minimal, comment-preserving repairs
 qvm-guard fix examples/mixed-criticality --strategy reprioritize --dry-run
 qvm-guard fix examples/mixed-criticality --out fixed/
 ```
+
+![QVM Guard Studio local workbench](docs/studio.png)
 
 Drop into any GitHub repository in 4 lines using the bundled composite [`action.yml`](action.yml):
 
@@ -183,7 +189,7 @@ Run `qvm-guard explain <RULE>` for detailed QNX context and examples for any rul
 
 - **Tier 1 — Real QNX 8.0 Target Boot:** Built a QNX 8.0 x86_64 target image with QNX SDP 8.0, booted under QEMU, and captured `uname`, `pidin info`, and `pidin ar` ([`qnx/runtime/qnx-tier1-console.log`](qnx/runtime/qnx-tier1-console.log) — also directly ingestible via `qvm-guard host --from-qnx`).
 - **Tier 2 — Real QNX Hypervisor 8.0 (`qvm-check` + 3-VM `qvm dryrun`):** Booted QNX Hypervisor 8.0 on a nested-KVM runner; `qvm-check` exited `0` (`virtualization:enabled`), QNX's built-in sample config passed `qvm dryrun`, and all three runtime-adapted VMs in [`examples/dryrun-contrast-qnx/`](examples/dryrun-contrast-qnx/) passed `qvm dryrun` (`Exiting: dryrun complete`, exit `0`): [`qnx-hypervisor-check.log`](qnx/runtime/qnx-hypervisor-check.log), [`qnx-hypervisor-dryrun-sample.log`](qnx/runtime/qnx-hypervisor-dryrun-sample.log), [`qnx-hypervisor-dryrun-3-vms.log`](qnx/runtime/qnx-hypervisor-dryrun-3-vms.log).
-- **Automated Verification:** **108 unit tests** (including a 1:1 failing/passing fixture matrix for all 31 rules, APS/Sporadic/WCRT engine tests, all 4 board scaffolds, local Studio API, and Colab notebook checks) and fixed-seed fuzzing over **1,000,000 parser inputs + 10,000 model inputs with 0 crashes**. Full log in [`docs/verification.md`](docs/verification.md).
+- **Automated Verification:** **109 unit tests** (including a 1:1 failing/passing fixture matrix for all 31 rules, APS/Sporadic/WCRT engine tests, all 4 board scaffolds, local Studio API, PR Markdown diff, and Colab notebook checks) and fixed-seed fuzzing over **1,000,000 parser inputs + 10,000 model inputs with 0 crashes**. Full log in [`docs/verification.md`](docs/verification.md).
 
 ```bash
 python3 -m unittest discover -s tests -v
@@ -203,7 +209,10 @@ make fuzz
 
 ## Codelab (15-Minute Hands-On Tutorial)
 
+[![CI](https://github.com/Neighhhh/qvm-guard/actions/workflows/test.yml/badge.svg)](https://github.com/Neighhhh/qvm-guard/actions/workflows/test.yml)
+[![Live Sandbox](https://img.shields.io/badge/Live%20Sandbox-GitHub%20Pages-2ea44f)](https://neighhhh.github.io/qvm-guard/)
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Neighhhh/qvm-guard/blob/main/codelab/QVM_Guard_Colab.ipynb)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 [`codelab/README.md`](codelab/README.md) teaches how QNX Hypervisor maps vCPUs to host threads, walks through the 90%-utilization deadline miss and all three fixes, and includes three hands-on **"Try It Yourself"** challenges (`affinity-starvation`, `dryrun-contrast-qnx` + SARIF CI export, and **QNX APS 70/30 protection + ARM64 board scaffolding**). The [Colab notebook](codelab/QVM_Guard_Colab.ipynb) ships with pre-rendered outputs so you can inspect every result right on GitHub or run it live in one click.
 

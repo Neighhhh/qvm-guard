@@ -6,6 +6,15 @@
     "infotainment-vm": "best-effort",
     "cluster-vm": "safety"
   },
+  "aps_partitions": {
+    "safety_aps": {
+      "budget_percent": 70
+    },
+    "ivi_aps": {
+      "budget_percent": 30
+    }
+  },
+  "aps_window_us": 1000,
   "pcpus": 8,
   "memory_bytes": 17179869184,
   "reserve_bytes": 1073741824,

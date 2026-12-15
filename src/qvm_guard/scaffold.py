@@ -22,12 +22,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install QVM Guard
-        run: python3 -m pip install git+https://github.com/Neighhhh/qvm-guard.git
-      - name: Lint hypervisor configs & export SARIF
-        run: qvm-guard lint . --root . --format sarif > qvm-guard.sarif
-      - name: Simulate vCPU deadlines
-        run: qvm-guard simulate .
+      - name: Validate QNX Hypervisor configs & simulate deadlines
+        uses: Neighhhh/qvm-guard@main
+        with:
+          paths: .
+          root: .
+          workloads: workloads.json
+          sarif-output: qvm-guard.sarif
+          html-output: qvm-guard-report.html
       - uses: github/codeql-action/upload-sarif@v3
         if: always()
         with:

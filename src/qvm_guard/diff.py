@@ -326,6 +326,58 @@ def render_diff_text(report: DiffReport) -> str:
     return "\n".join(lines)
 
 
+def render_diff_markdown(report: DiffReport) -> str:
+    """Render a concise GitHub Pull Request comment summary in Markdown."""
+    code = diff_exit_code(report)
+    verdict = "PASS" if code == 0 else ("PASS WITH WARNINGS" if code == 1 else "BLOCKED")
+    ram_delta = report.ram_after - report.ram_before
+    lines = [
+        f"## QVM Guard Diff — **{verdict}**",
+        "",
+        "| Metric | Before | After | Delta |",
+        "|---|---:|---:|---:|",
+        f"| Active findings | {len(report._before_findings)} | {len(report._after_findings)} | "
+        f"{len(report.new_findings)} new, {len(report.resolved_findings)} resolved |",
+        f"| Guest RAM | {format_bytes(report.ram_before)} | {format_bytes(report.ram_after)} | "
+        f"{_signed_bytes(ram_delta)} (budget {format_bytes(report.budget_after)}) |",
+    ]
+    if report.before_simulation is not None and report.after_simulation is not None:
+        b_sim = report.before_simulation
+        a_sim = report.after_simulation
+        lines.append(
+            f"| Safety-critical misses | {b_sim.safety_missed} | {a_sim.safety_missed} | "
+            f"{a_sim.safety_missed - b_sim.safety_missed:+d} |"
+        )
+        lines.append(
+            f"| Total deadline misses | {b_sim.total_missed} | {a_sim.total_missed} | "
+            f"{a_sim.total_missed - b_sim.total_missed:+d} |"
+        )
+
+    if report.new_findings:
+        lines.extend(["", "### New Findings"])
+        for f in report.new_findings:
+            lines.append(f"- **`{severity_label(f.severity)}` `{f.rule_id}`** — {f.message}")
+    if report.resolved_findings:
+        lines.extend(["", "### Resolved Findings"])
+        for f in report.resolved_findings:
+            lines.append(f"- ~~`{f.rule_id}`~~ — {f.message}")
+
+    changed_placement = [row for row in report.placement if row["changed"]]
+    if changed_placement:
+        lines.extend(
+            [
+                "",
+                "### pCPU Placement Changes",
+                "| VM / vCPU | Before | After |",
+                "|---|---|---|",
+            ]
+        )
+        for row in changed_placement:
+            lines.append(f"| `{row['vm']}/vCPU{row['vcpu']}` | {row['before']} | {row['after']} |")
+
+    return "\n".join(lines)
+
+
 def diff_exit_code(report: DiffReport) -> int:
     summary = summarize(report.new_findings)
     if summary["critical"] or summary["error"]:

@@ -124,6 +124,8 @@ tr.miss td { background:rgba(248,81,73,.08); }
 .mem-map-card { background:var(--panel); border:1px solid var(--border); border-radius:9px; padding:9px 11px; overflow-x:auto; }
 .mem-map-head { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:5px; font-size:12px; }
 .mem-map-svg { display:block; width:100%; height:60px; min-width:540px; }
+.topo-graph { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:10px 12px; overflow-x:auto; }
+.topo-graph svg { display:block; width:100%; height:auto; min-width:580px; }
 .drawer { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:12px 14px; margin:0 0 18px; }
 .drawer.hidden { display:none; }
 .drawer-head { display:flex; justify-content:space-between; gap:12px; align-items:flex-start; margin-bottom:9px; }
@@ -207,6 +209,9 @@ footer { margin-top:32px; color:var(--muted); font-size:12px; border-top:1px sol
           <tbody id="tasks"></tbody>
         </table>
       </div>
+
+      <h2>System resource topology</h2>
+      <div id="topo-graph" class="topo-graph"></div>
 
       <h2>Guest-physical address maps</h2>
       <div id="mem-maps" class="mem-maps"></div>
@@ -1706,6 +1711,7 @@ vdev virtio-blk
     renderFindings();
     renderGantt();
     renderTasks();
+    renderTopologyGraph();
     renderMemoryMaps();
     renderControls();
     renderDiff();
@@ -1797,6 +1803,153 @@ vdev virtio-blk
       return `<tr class="${t.missed ? "miss" : ""}"><td>${escapeHtml(t.vm)}/vCPU${t.vcpu}${tag}</td><td>${escapeHtml(pcpu)}</td><td>${t.prio}</td><td>${escapeHtml(t.partition || "—")}</td><td>${t.exec} us</td><td>${t.onTime}</td><td>${t.late}</td><td>${t.missed}</td><td>${t.maxResponse} us</td><td class="${slackCls}">${slackTxt}</td></tr>`;
     }).join("");
     document.getElementById("tasks").innerHTML = body || `<tr><td colspan="10" class="muted">No vCPUs configured.</td></tr>`;
+  }
+
+  function renderTopologyGraph() {
+    const hostEl = document.getElementById("topo-graph");
+    if (!hostEl) return;
+    if (!model.vms.length) {
+      hostEl.innerHTML = '<div class="muted small">No VMs configured.</div>';
+      return;
+    }
+
+    const conflictPcpus = new Set();
+    const conflictResources = new Set();
+    for (const f of lint.findings) {
+      if (f.ruleId === "QVM004" || f.ruleId === "QVM030") {
+        const m = f.message.match(/pCPU (\d+)/);
+        if (m) conflictPcpus.add(Number(m[1]));
+      } else if (f.ruleId === "QVM009" || f.ruleId === "QVM028" || f.ruleId === "QVM031") {
+        for (const m of f.message.matchAll(/'([^']+)'/g)) conflictResources.add(m[1]);
+        for (const m of f.message.matchAll(/0x[0-9a-fA-F]+-0x[0-9a-fA-F]+/g)) conflictResources.add(m[0].toLowerCase());
+        const iv = f.message.match(/Host interrupt vector (\d+)/);
+        if (iv) conflictResources.add(`IRQ ${iv[1]}`);
+      }
+    }
+
+    const usedPcpus = new Set();
+    const vmPcpuEdges = [];
+    for (const vm of model.vms) {
+      for (const vcpu of vm.vcpus) {
+        const targets = vcpuPinned(vcpu) ? vcpuPcpus(vcpu, model.host) : [];
+        for (const p of targets) {
+          if (p >= 0 && p < model.host.pcpus) {
+            usedPcpus.add(p);
+            vmPcpuEdges.push({ vm: vm.name, pcpu: p, prio: vcpu.priority });
+          }
+        }
+      }
+    }
+    const pcpuNodes = usedPcpus.size
+      ? [...usedPcpus].sort((a, b) => a - b)
+      : Array.from({ length: Math.min(4, model.host.pcpus) }, (_, i) => i);
+
+    const resOwners = new Map();
+    const resKinds = new Map();
+    const addRes = (label, vmName, kind) => {
+      if (!resOwners.has(label)) resOwners.set(label, []);
+      resOwners.get(label).push(vmName);
+      resKinds.set(label, kind);
+    };
+    for (const vm of model.vms) {
+      for (const v of vm.vdevs) {
+        if (v.hostdev) {
+          const clean = v.hostdev.startsWith("<") ? v.hostdev.slice(1) : v.hostdev;
+          addRes(clean, vm.name, "disk/file");
+        }
+        if (v.peer) addRes(v.peer, vm.name, "peer");
+      }
+      for (const p of (vm.passes || [])) {
+        for (const loc of (p.locations || [])) {
+          if ((loc.kind === "mem" || loc.kind === "io") && loc.length !== null) {
+            const start = loc.hostStart !== null ? loc.hostStart : loc.guestStart;
+            if (start !== null) addRes(`0x${start.toString(16)}-0x${(start + loc.length - 1).toString(16)}`, vm.name, `pass ${loc.kind}`);
+          } else if (loc.kind === "pci" && (loc.hostBdf || loc.guestBdf)) {
+            addRes(`pci:${loc.hostBdf || loc.guestBdf}`, vm.name, "pass pci");
+          }
+        }
+        const intrs = (p.intrs && p.intrs.length) ? p.intrs : [{ hostVector: p.hostVector }];
+        for (const intr of intrs) {
+          if (intr.hostVector !== null && intr.hostVector !== undefined) {
+            addRes(`IRQ ${intr.hostVector}`, vm.name, "pass intr");
+          }
+        }
+      }
+    }
+    const resNodes = [...resOwners.keys()].sort();
+    const maxRows = Math.max(model.vms.length, pcpuNodes.length, Math.max(1, resNodes.length));
+    const height = Math.max(196, 58 + maxRows * 52);
+    const width = 920;
+
+    const yPos = (n) => {
+      if (n <= 0) return [];
+      const usable = height - 68;
+      const step = usable / n;
+      return Array.from({ length: n }, (_, i) => 44 + step * (i + 0.5));
+    };
+    const vmY = new Map(model.vms.map((vm, i) => [vm.name, yPos(model.vms.length)[i]]));
+    const pcpuY = new Map(pcpuNodes.map((p, i) => [p, yPos(pcpuNodes.length)[i]]));
+    const resY = new Map(resNodes.map((r, i) => [r, yPos(resNodes.length)[i]]));
+
+    const edges = [];
+    const seenVp = new Set();
+    for (const e of vmPcpuEdges) {
+      const k = `${e.vm}:${e.pcpu}`;
+      if (seenVp.has(k)) continue;
+      seenVp.add(k);
+      const isConflict = conflictPcpus.has(e.pcpu);
+      const stroke = isConflict ? "#f85149" : colorForVm(e.vm);
+      const y1 = vmY.get(e.vm), y2 = pcpuY.get(e.pcpu);
+      edges.push(`<path d="M 222 ${y1.toFixed(1)} C 304 ${y1.toFixed(1)}, 322 ${y2.toFixed(1)}, 392 ${y2.toFixed(1)}" fill="none" stroke="${stroke}" stroke-width="${isConflict ? 2.2 : 1.6}" opacity="${isConflict ? 0.95 : 0.65}"/>`);
+    }
+    for (const r of resNodes) {
+      const owners = [...new Set(resOwners.get(r))].sort();
+      const isConflict = owners.length > 1 || conflictResources.has(r) || conflictResources.has(r.toLowerCase());
+      const y2 = resY.get(r);
+      for (const vmName of owners) {
+        const stroke = isConflict ? "#f85149" : colorForVm(vmName);
+        const dash = isConflict ? ' stroke-dasharray="5,3"' : "";
+        const vmP = vmPcpuEdges.find((e) => e.vm === vmName);
+        const y1 = vmP ? pcpuY.get(vmP.pcpu) : vmY.get(vmName);
+        const x1 = vmP ? 536 : 222;
+        edges.push(`<path d="M ${x1} ${y1.toFixed(1)} C ${x1 + 82} ${y1.toFixed(1)}, 612 ${y2.toFixed(1)}, 668 ${y2.toFixed(1)}" fill="none" stroke="${stroke}" stroke-width="${isConflict ? 2.2 : 1.4}" opacity="0.85"${dash}/>`);
+      }
+    }
+
+    const nodes = [
+      '<text x="16" y="22" fill="#8b949e" font-size="10.5" font-weight="700" letter-spacing="1">GUEST VMS</text>',
+      '<text x="392" y="22" fill="#8b949e" font-size="10.5" font-weight="700" letter-spacing="1">HOST PCPUS</text>',
+      '<text x="668" y="22" fill="#8b949e" font-size="10.5" font-weight="700" letter-spacing="1">HOST RESOURCES &amp; PASS-THROUGH</text>',
+    ];
+    for (const vm of model.vms) {
+      const y = vmY.get(vm.name);
+      const col = colorForVm(vm.name);
+      const crit = (model.host.criticality || {})[vm.name];
+      const ram = vm.memory.filter((m) => m.kind === "ram").reduce((a, m) => a + m.length, 0);
+      const detail = `${vm.vcpus.length} vCPU · ${formatBytes(ram)}`;
+      nodes.push(`<g><rect x="16" y="${(y - 20).toFixed(1)}" width="206" height="40" rx="8" fill="#161b22" stroke="${col}" stroke-width="1.5"/><rect x="16" y="${(y - 20).toFixed(1)}" width="5" height="40" rx="2" fill="${col}"/><text x="29" y="${(y - 3).toFixed(1)}" fill="#e6edf3" font-size="11.5" font-weight="700">${escapeHtml(vm.name)}${crit ? " [" + escapeHtml(crit) + "]" : ""}</text><text x="29" y="${(y + 12).toFixed(1)}" fill="#8b949e" font-size="10">${escapeHtml(detail)}</text></g>`);
+    }
+    for (const p of pcpuNodes) {
+      const y = pcpuY.get(p);
+      const isConflict = conflictPcpus.has(p);
+      const cnt = vmPcpuEdges.filter((e) => e.pcpu === p).length;
+      const sub = isConflict ? `${cnt} vCPU · CONFLICT` : (cnt ? `${cnt} vCPU` : "idle");
+      nodes.push(`<g><rect x="392" y="${(y - 18).toFixed(1)}" width="144" height="36" rx="8" fill="${isConflict ? "rgba(248,81,73,0.12)" : "#161b22"}" stroke="${isConflict ? "#f85149" : "#30363d"}" stroke-width="1.5"/><text x="405" y="${(y - 2).toFixed(1)}" fill="#e6edf3" font-size="11.5" font-weight="700">pCPU ${p}</text><text x="405" y="${(y + 11).toFixed(1)}" fill="${isConflict ? "#ff7b72" : "#8b949e"}" font-size="10">${escapeHtml(sub)}</text></g>`);
+    }
+    if (resNodes.length) {
+      for (const r of resNodes) {
+        const y = resY.get(r);
+        const owners = [...new Set(resOwners.get(r))];
+        const isConflict = owners.length > 1 || conflictResources.has(r) || conflictResources.has(r.toLowerCase());
+        const lbl = r.length > 26 ? r.slice(0, 24) + "…" : r;
+        const sub = `${resKinds.get(r)} · ${owners.length} VM${owners.length === 1 ? "" : "s"}${isConflict ? " · CONFLICT" : ""}`;
+        nodes.push(`<g><rect x="668" y="${(y - 18).toFixed(1)}" width="236" height="36" rx="8" fill="${isConflict ? "rgba(248,81,73,0.12)" : "#161b22"}" stroke="${isConflict ? "#f85149" : "#30363d"}" stroke-width="1.5"/><text x="680" y="${(y - 2).toFixed(1)}" fill="#e6edf3" font-size="11" font-family="ui-monospace,monospace" font-weight="650">${escapeHtml(lbl)}</text><text x="680" y="${(y + 11).toFixed(1)}" fill="${isConflict ? "#ff7b72" : "#8b949e"}" font-size="10">${escapeHtml(sub)}</text><title>${escapeHtml(r)} (${escapeHtml(owners.join(", "))})</title></g>`);
+      }
+    } else {
+      const y = height / 2;
+      nodes.push(`<g><rect x="668" y="${(y - 18).toFixed(1)}" width="236" height="36" rx="8" fill="#161b22" stroke="#30363d" stroke-dasharray="4,3"/><text x="684" y="${(y + 4).toFixed(1)}" fill="#8b949e" font-size="11">No host devices / pass-through</text></g>`);
+    }
+    hostEl.innerHTML = `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="System resource topology graph">${edges.join("")}${nodes.join("")}</svg>`;
   }
 
   function renderMemoryMaps() {

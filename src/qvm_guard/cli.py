@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 from . import __version__
-from .diff import build_diff, diff_exit_code, render_diff_text
+from .diff import build_diff, diff_exit_code, render_diff_markdown, render_diff_text
 from .dryrun import load_dryrun_log, parse_dryrun_log
 from .explain import RULE_DOCS, get_rule_doc, render_explain_text, render_rules_list
 from .fixer import write_fixed
@@ -328,6 +328,8 @@ def _cmd_diff(args) -> int:
     )
     if args.format == "json":
         print(json.dumps(report.to_dict(), indent=2))
+    elif args.format == "markdown":
+        print(render_diff_markdown(report))
     else:
         print(render_diff_text(report))
     return diff_exit_code(report)
@@ -644,7 +646,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_RR_QUANTUM_US,
         help=f"round-robin timeslice in microseconds (default {DEFAULT_RR_QUANTUM_US})",
     )
-    diff_parser.add_argument("--format", choices=("text", "json"), default="text")
+    diff_parser.add_argument("--format", choices=("text", "json", "markdown"), default="text")
     diff_parser.add_argument(
         "--ignore",
         action="append",

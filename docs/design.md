@@ -17,38 +17,41 @@ A QNX Hypervisor system is assembled from multiple hand-written `.qvmconf` files
 
 ## Goals
 
-1. Parse QNX Hypervisor 8.0 `.qvmconf` files, including contexts and repeated options.
-2. Build a host + VM resource model (pCPUs, clusters/runmasks, memory, PCI/host devices, MMIO, interrupts).
-3. Run deterministic lint rules with clear severities and fixes.
-4. Generate a static HTML topology report and a machine-readable JSON result.
-5. Support CI (`--format json`, exit codes) and a `fix` mode for safe, deterministic repairs.
-6. Simulate fixed-priority preemptive vCPU scheduling against periodic workloads and show deadline misses as a Gantt timeline.
-7. Ship a realistic mixed-criticality demo and a short codelab.
+1. Parse QNX Hypervisor 8.0 `.qvmconf` files, including contexts, repeated options, `@include` fragments, `$env{}`/`$asinfo_*` substitutions, and inline auditable suppressions.
+2. Build a unified host + multi-VM resource model (pCPUs, clusters/runmasks, guest-physical memory maps, PCI/host pass-through, MMIO, interrupts, peers, shmem, and QNX APS partitions) directly from `host.json` or live QNX target output (`host --from-qnx`).
+3. Run 31 deterministic QNX-grounded lint rules (`QVM001`–`QVM031`) with clear severities, source-snippet diagnostics, built-in `qvm-guard explain` docs, and SARIF 2.1.0 output.
+4. Generate self-contained HTML reports with an Executive Verdict Banner, 3-column SVG System Resource Topology graph, Gantt deadline cutoffs, per-VM Guest-Physical Address Maps, and `qvm dryrun` verification contrast.
+5. Support CI gating (`--format json|sarif`, `diff --format text|json|markdown`, exit codes, composite `action.yml`), board scaffolding (`qvm-guard init`), file watching (`qvm-guard watch`), and a multi-strategy conservative fixer (`isolate|reprioritize|aps`, `--dry-run`).
+6. Simulate global multi-pCPU preemptive vCPU scheduling — including QNX round-robin defaults, **QNX APS sliding-window budgets with work-conserving free-time borrowing**, **QNX Sporadic Server** depletion/replenishment, optional `--switch-overhead-us`, hyperperiod analysis, and exact analytical **WCRT (RTA) & Slack**.
+7. Provide both a zero-dependency local web workbench (`qvm-guard studio`) backed by the Python engine and an offline GitHub Pages interactive sandbox, plus a 15-minute hands-on codelab.
 
-## Non-goals (MVP)
+## Non-goals
 
-- Running `qvm` or booting a guest (optional evidence, not required).
-- A certified QNX timing guarantee. The scheduler is a design-time model, not a replacement for measurement.
-- Full coverage of every QNX Hypervisor option. Unknown options are preserved as tokens, never silently dropped; unknown vdev types are reported as QVM015 info.
-- A general-purpose YAML/INI linter. The value is the QNX resource model and rules.
+- Replacing on-target `qvm` execution or booting a guest (real QNX runtime logs are included for `verify` contrast, not required on the developer host).
+- Providing a certified QNX timing guarantee. The scheduler is a deterministic design-time model for placement comparison, not a replacement for on-target `tracelogger` / QNX System Profiler measurement.
+- Full coverage of every QNX Hypervisor option. Unknown options are preserved as tokens, never silently dropped; unknown vdev types are reported as `QVM015` info.
+- A general-purpose YAML/INI linter. The value is the QNX Hypervisor resource model, cross-VM rules, and real-time scheduling layer.
 
 ## Architecture
 
+![QVM Guard Architecture](architecture.png)
+
 ```
-.qvmconf files ──► parser ──► directive AST
-                                  │
-host.json ────────────────────────┤
-                                  ▼
-                           resource model
-                        (host + VMs + devices)
-                                  │
-              ┌───────────────────┼───────────────────┐
-              ▼                   ▼                   ▼
-          rule engine       scheduler simulator    fix engine
-              │                   │                   │
-              └───────────┬───────┴───────────────────┘
-                          ▼
-              CLI / JSON · HTML topology · Gantt · diff
+.qvmconf files (@include) ──► context-aware parser ──► directive AST
+                                                             │
+host.json / host --from-qnx ─────────────────────────────────┤
+                                                             ▼
+                                                   system resource model
+                                              (host + VMs + pCPUs + devices)
+                                                             │
+                    ┌────────────────────────────┬───────────┴──────────────┐
+                    ▼                            ▼                          ▼
+           31-rule engine + explain     RT scheduler (SMP/APS/        multi-strategy fixer
+                                        Sporadic/WCRT/Slack)          (isolate/reprio/aps)
+                    │                            │                          │
+                    └────────────────────────────┴────────────┬─────────────┘
+                                                              ▼
+            CLI snippets · JSON/SARIF · HTML/SVG reports · diff (text/JSON/MD) · studio · action.yml
 ```
 
 `workloads.json` supplies the period, execution time, and deadline per vCPU. The
@@ -78,9 +81,10 @@ Host manifest (`host.json`):
 - `devices`: host paths available to vdevs (`/dev/hd1t178`, `/dev/vdevpeers/vp0`, etc.).
 - `arch`: `x86_64` or `aarch64`, used for architecture-vdev checks.
 - `asinfo`: optional `$asinfo_start{name}` / `$asinfo_length{name}` values.
+- `aps_partitions` / `aps_window_us`: optional QNX Adaptive Partitioning budgets (`budget_percent`) and sliding-window length in microseconds.
 - `criticality`: optional VM-name to `safety` / `best-effort` map; the fixer keeps safety vCPUs when resolving a shared-pCPU conflict.
 
-`qvm-guard host --from-qnx <dump>` builds a manifest from real QNX output instead of a hand-written file: it parses `pidin info` (`ProcessorN:`, `FreeMem`), `pidin syspage=cluster` cluster names/cpumasks, `pidin syspage=asinfo` address ranges (RAM total and asinfo substitution values), and the architecture string. `qnx/runtime/qnx-tier1-console.log` is a tested input.
+`qvm-guard host --from-qnx <dump>` builds a manifest from real QNX output instead of a hand-written file: it parses `pidin info` (`ProcessorN:`, `FreeMem`), `pidin syspage=cluster` cluster names/cpumasks, `pidin syspage=asinfo` address ranges (RAM total and asinfo substitution values), `aps show` partition budgets and window sizes, `/dev/` block/serial/peer paths, and the architecture string. `qnx/runtime/qnx-tier1-console.log` is a tested input.
 
 VM model:
 
@@ -118,19 +122,18 @@ The simulator models a periodic job per vCPU: release at `period` multiples,
 `exec_us` budget, deadline `release + deadline_us`. At each microsecond it assigns
 ready vCPUs to free pCPUs globally:
 
-- highest priority first; equal priority uses QNX round-robin with a configurable timeslice (`--rr-quantum-us`, default 4000 µs); explicit `f` is FIFO and `o` is treated as round-robin;
+- highest effective priority first; equal priority uses QNX round-robin with a configurable timeslice (`--rr-quantum-us`, default 4000 µs); explicit `f` is FIFO, `o` is round-robin, and 5-parameter `s` models **QNX Sporadic Server** (`normal,low,max_repl,period,budget s`) budget depletion to `low_priority` and timed replenishment;
+- **QNX APS sliding-window budgets + work-conserving free-time borrowing:** when partitions are declared in `host.json` (`aps_partitions`) and referenced via `cpu ... partition <name>`, in-budget partitions run ahead of out-of-budget partitions across the sliding window (`--aps-window-us`), and out-of-budget partitions still borrow free cycles whenever no in-budget ready job can run;
+- optional `--switch-overhead-us` charges context-switch microseconds on vCPU preemptions/switches;
 - at most one vCPU per pCPU per tick;
 - a vCPU stays on its previous pCPU when that pCPU is free and in its affinity,
   otherwise it may migrate to another allowed pCPU;
 - if no pCPU in its affinity is free, the job waits.
 
-It emits merged timeline segments and per-task statistics (jobs, on-time, late,
-unfinished, deadline misses, runtime, max response). A job that completes after
-its deadline is late; one that never completes in the horizon is unfinished. This is what makes the affinity-starvation case visible:
-the safety vCPU can be blocked on pCPU 0 while pCPU 3 is idle.
+It emits merged timeline segments, per-job `deadline_events` (rendered as red dashed cutoff markers on the Gantt), exact **Hyperperiod (`math.lcm`)** detection, and per-task statistics (jobs, on-time, late, unfinished, deadline misses, runtime, max response, exact analytical **WCRT (RTA)** for pinned single-core tasks, and **Slack** = `deadline - worst_case_response`). A job that completes after its deadline is late; one that never completes in the horizon is unfinished. This is what makes both the 90%-load priority-inversion case and the affinity-starvation case visible: the safety vCPU can be blocked on pCPU 0 while pCPU 3 is idle.
 
-The simulator is tick-based at 1 µs resolution, not discrete-event. Interrupts,
-host threads, cache effects, context-switch cost, and the guest scheduler are out
+The simulator is tick-based at 1 µs resolution, not discrete-event. Hardware interrupts,
+host service threads, cache/bus effects, and the guest-internal scheduler are out
 of scope; the report states this explicitly.
 
 ### Rule catalog
@@ -173,46 +176,51 @@ Severities are stable and documented; there are 31 rules. Rules are pure functio
 
 ### CLI
 
+All analysis commands auto-discover `host.json` and `workloads.json` inside a config directory (override with `--host`/`--workloads`, or opt out with `--no-auto`):
+
 ```
-qvm-guard lint <config-dir-or-files> --host host.json [--root image-root] [--ignore QVM004]
-qvm-guard lint ... --format json|sarif
-qvm-guard report ... [--workloads workloads.json] [--qvm-dryrun-log dryrun.log] --html report.html
-qvm-guard simulate ... --workloads workloads.json [--rr-quantum-us 4000] [--format json]
-qvm-guard diff <before> <after> [--host host.json] [--format json]
-qvm-guard verify ... --qvm-dryrun-log dryrun.log [--html report.html]
-qvm-guard fix ... --out fixed/
+qvm-guard init <dir> --board automotive-x86|automotive-arm64|rpi5|qemu-x86 [--no-ci]
+qvm-guard lint <dir-or-files> [--host host.json] [--root dir] [--ignore QVM004] [--format text|json|sarif]
+qvm-guard explain [RULE] [--list] [--format text|json]
+qvm-guard studio [dir] [--port 8765] [--no-open]
+qvm-guard watch <dir-or-files> [--interval 0.5] [--once]
+qvm-guard report <dir-or-files> [--workloads workloads.json] [--qvm-dryrun-log dryrun.log] --html report.html
+qvm-guard simulate <dir-or-files> [--rr-quantum-us 4000] [--aps-window-us 1000] [--switch-overhead-us 0] [--format text|json]
+qvm-guard diff <before> <after> [--host host.json] [--format text|json|markdown]
+qvm-guard verify <dir-or-files> --qvm-dryrun-log dryrun.log [--html report.html]
+qvm-guard fix <dir-or-files> [--strategy isolate|reprioritize|aps] [--dry-run] [--out fixed/]
 qvm-guard host --out host.json
 qvm-guard host --from-qnx pidin-dump.txt --out host.json
-qvm-guard demo
-qvm-guard demo --scenario affinity
+qvm-guard demo [--scenario mixed|affinity]
 ```
 
-Exit codes: `0` clean/info, `1` warnings, `2` errors/critical. `diff` returns 2 when newly introduced findings include critical/error or safety deadline misses regress, 1 for new warnings, 0 otherwise. `verify` returns 2 when the dryrun log has a failure or static findings are critical/error. Suppressed findings do not affect exit codes but are reported for auditability.
+Exit codes: `0` clean/info, `1` warnings, `2` errors/critical (and `simulate` returns `2` on safety-critical deadline misses). `diff` returns `2` when newly introduced findings include critical/error or safety deadline misses regress, `1` for new warnings, `0` otherwise. `verify` returns `2` when the dryrun log has a failure or static findings are critical/error. Suppressed findings do not affect exit codes but are reported for auditability. A bundled composite GitHub Action (`action.yml`) runs lint, SARIF export, optional HTML report, and deadline simulation in CI.
 
-### Visual report
+### Visual report & Studio workbench
 
-A self-contained static HTML file:
+A self-contained static HTML report (and live local `qvm-guard studio` web workbench backed by the real Python 31-rule engine):
 
-- Host CPU columns with vCPU assignments, colored by VM and priority.
-- Conflict badges on shared pCPUs.
-- A memory budget bar (guest total vs. host budget after `reserve_bytes`).
-- Host-path table with used-by-VM status; shared writable vdev backends are warnings, not pass-through conflicts.
-- Findings list with file/line references and fix hints, plus suppressed findings for audit.
-- Runtime vs system verification panel when `--qvm-dryrun-log` is supplied: per-VM `qvm dryrun` verdict side-by-side with the system-level QVM Guard verdict and per-VM log entries.
-- Shared-memory vdev summary when `vdev shmem` entries are present.
-- No external network dependencies.
+- **Executive Verdict Banner** (`BLOCKED` / `PASS WITH WARNINGS` / `PASS`) summarizing blocking findings, safety deadline misses, and suppressed audit items.
+- **3-Column SVG System Resource Topology Graph** linking Guest VMs ↔ Host pCPUs ↔ Host Disks/Pass-Through/Peers/Shmem with red conflict edges.
+- **Host CPU columns** with vCPU assignments colored by VM, priority, and conflict badges.
+- **Gantt timeline** with vertical red dashed deadline cutoff markers, hyperperiod indicator, APS/Sporadic metadata pills, and per-task **WCRT (RTA)** & **Slack** columns.
+- **Per-VM Guest-Physical Address Space Map SVGs** showing RAM/ROM/RESERVE, vdev MMIO, pass-through mappings, and x86 LAPIC (`0xfee00000`) with red overlap highlights.
+- **Runtime vs. system verification panel** when `--qvm-dryrun-log` is supplied: per-VM `qvm dryrun` verdict side-by-side with the system-level QVM Guard verdict.
+- **Findings table & inline `explain` drawers** with file/line references, fix hints, QNX 8.0 doc links, and suppressed findings for audit.
+- **Zero external network dependencies** (runs completely offline).
 
 ### Fix engine
 
-Deterministic fixes only:
+Deterministic, comment-preserving line-level repairs with `--dry-run` preview and three strategies (`--strategy isolate|reprioritize|aps`):
 
-- Reassign a conflicting vCPU cluster to a free pCPU cluster only when QVM004 is present; a clean config is not rewritten.
-- Prefer keeping a `safety` VM on its pCPU (from the host `criticality` map) and move the best-effort vCPUs.
-- Move a duplicate writable vdev `hostdev` to a free device of the same type.
-- Trim RAM in MiB-aligned steps to fit the host budget.
-- Apply edits to the original lines, preserving comments and formatting.
+- `isolate` (default): keeps `safety` VMs on their pCPUs and moves best-effort vCPUs to free pCPU clusters when `QVM004` is present.
+- `reprioritize`: raises safety vCPUs strictly above best-effort vCPUs on shared pCPUs and assigns distinct APS partitions (`safety_aps` / `ivi_aps`).
+- `aps`: assigns distinct APS partitions on shared safety/best-effort pCPUs when hardware is core-constrained.
+- Moves duplicate writable vdev `hostdev` paths to a free device of the same type (`QVM028`).
+- Trims RAM in MiB-aligned steps to fit the host budget (`QVM008`).
+- Repairs `system`-first ordering (`QVM001`), `ram`-before-`load` ordering (`QVM002`), and x86 guest RAM overlapping the `0xfee00000` APIC hole (`QVM029`, splitting RAM cleanly around the hole).
 
-Pass-through conflicts are reported but not rewritten: choosing which VM loses a physical device is a design decision. Everything else gets a suggestion, not an automatic edit. `fix` always writes a diff and never modifies the input in place.
+Pass-through conflicts (`QVM009`) are reported but never auto-rewritten: choosing which VM loses a physical hardware device is an architectural decision. `fix` always writes a unified diff and never modifies input files in place unless explicitly saved in `qvm-guard studio`.
 
 ## Demo scenario
 
@@ -256,15 +264,15 @@ A second scenario, `examples/affinity-starvation/`, models multi-pCPU affinity: 
 
 ## QNX evidence
 
-- Real `.qvmconf` syntax from the QNX Hypervisor 8.0 User's Guide.
-- Rule citations to QNX docs, especially the vCPU/pCPU warning and the `ram`/`load` ordering exception.
-- If QNX Hypervisor can run on a KVM-capable host, include a `qnx/validate-with-qvm.sh` dry-run transcript. Otherwise, the tool remains a valid host-side tool and the docs mapping is the evidence.
-- Codelab: "Catch a mixed-criticality QNX Hypervisor bug in 10 minutes."
+- Real `.qvmconf` syntax and documented sample compatibility (`examples/qnx-docs/qnx8-x86_64-guest.qvmconf`) from the QNX Hypervisor 8.0 User's Guide (`docs/evidence.md`).
+- Tier 1 real QNX SDP 8.0 x86_64 target boot under QEMU (`qnx/runtime/qnx-tier1-console.log`), directly ingestible via `qvm-guard host --from-qnx`.
+- Tier 2 real QNX Hypervisor 8.0 `qvm-check` (`exit: 0`, `virtualization:enabled`) and 3-VM `qvm dryrun` transcripts (`qnx/runtime/qnx-hypervisor-dryrun-3-vms.log`) proving per-VM `qvm dryrun` passes (`3/3`) while `qvm-guard verify` catches 3 critical cross-VM failures.
+- Codelab: "Catch a mixed-criticality QNX Hypervisor bug in 15 minutes" with pre-rendered 1-click Google Colab outputs and 3 interactive challenges.
 
-## Risks
+## Risks & Mitigations
 
-- **Static-only perception.** Mitigate with the scheduling Gantt, QNX's documented sample, doc citations, and a `qvm` dry-run transcript if possible.
-- **Simulation overclaim.** The scheduler is a vCPU-only model; the report explicitly excludes interrupts, host threads, cache, and the guest scheduler. Do not call it a QNX timing guarantee.
-- **Unknown options.** Preserve and warn; do not claim full coverage.
-- **No hypervisor runtime in Colab.** Nested virtualization may be unavailable. The core product does not depend on it; runtime validation is a bonus.
-- **Scope creep.** The CLI/report/simulator is v1. The Studio UI is a stretch layer; it must not destabilize the v1 path.
+- **Static-only perception.** Mitigated with global SMP/APS/Sporadic/WCRT scheduling simulation, real QNX 8.0 `qvm-check` + 3-VM `qvm dryrun` transcripts, `host --from-qnx` target ingestion, and interactive local/browser studios.
+- **Simulation overclaim.** The scheduler is a deterministic vCPU-level design-time model; reports explicitly exclude hardware interrupts, host service threads, cache/bus effects, and guest-internal schedulers. Never marketed as a certified QNX timing guarantee.
+- **Unknown options.** Preserved as tokens and surfaced via `QVM015`; never silently dropped.
+- **No hypervisor runtime in Colab.** Core analysis runs zero-dependency in Python stdlib; real QNX runtime transcripts are bundled under `qnx/runtime/` so `verify` and `host --from-qnx` work anywhere without redistributing proprietary QNX binaries.
+- **UI/engine drift.** `qvm-guard studio` calls the real Python 31-rule engine directly, and both `studio` and `docs/interactive.html` are verified end-to-end in headless Chromium with 0 console errors alongside 109 unit tests and 1M fuzz inputs.

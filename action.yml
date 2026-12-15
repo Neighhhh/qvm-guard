@@ -57,9 +57,11 @@ runs:
         [ -n "$QVM_IGNORE" ] && EXTRA+=(--ignore "$QVM_IGNORE")
 
         set +e
-        python3 -m qvm_guard lint "${ARGS[@]}" "${EXTRA[@]}" --format sarif > "$QVM_SARIF"
-        LINT_CODE=$?
+        if [ -n "$QVM_SARIF" ]; then
+          python3 -m qvm_guard lint "${ARGS[@]}" "${EXTRA[@]}" --format sarif > "$QVM_SARIF"
+        fi
         python3 -m qvm_guard lint "${ARGS[@]}" "${EXTRA[@]}"
+        LINT_CODE=$?
         set -e
 
         if [ -n "$QVM_HTML" ]; then
