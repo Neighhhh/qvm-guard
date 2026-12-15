@@ -1,7 +1,7 @@
 # Safety VM: one vCPU pinned to pCPU 0.
 system safety-vm
 
-ram 0x80000000,1G
+ram 0x100000,1G
 load /vm/images/safety.ifs
 
 cpu cluster _cpu-0 sched 10

@@ -20,24 +20,25 @@ synthetic files.
 A retry on a different runner failed with `PROCBASED2_VIRTUALIZEAPIC`, so the
 free runner pool is heterogeneous and best-effort.
 
-## 1. Publish the host image as a release asset
+## 1. Supply the host image privately
 
-From the machine that has `qnx-hv-host.tgz`:
+Do **not** upload `qnx-hv-host.tgz` to a public GitHub release. It contains QNX
+Software Development Platform / Hypervisor binaries, which are not redistributable
+under the QNX Non-Commercial License. Keep the image in private storage (or a
+short-lived signed URL).
 
-```bash
-gh release create qnx-host qnx-hv-host.tgz \
-  --title "QNX Hypervisor host image" \
-  --notes "QNX 8.0 hypervisor host image for the qvm-check evidence run"
-```
+In the repository, add Actions secrets:
 
-The repository must be public for unlimited free standard runners. A private repo
-also works but uses your included Actions minutes.
+- `QNX_HOST_IMAGE_URL` — private or signed URL for `qnx-hv-host.tgz`
+- `QNX_HOST_IMAGE_TOKEN` — optional bearer token for that URL
+
+Workflow artifacts contain only the console transcript `qnx-host.out`, never the
+host image.
 
 ## 2. Run the workflow
 
 ```bash
-gh workflow run qnx-hypervisor-kvm.yml \
-  -f host_tag=qnx-host
+gh workflow run qnx-hypervisor-kvm.yml
 gh run watch
 ```
 
@@ -48,7 +49,7 @@ The workflow:
 1. Enables `/dev/kvm` with a udev rule.
 2. Fails immediately if the runner does not expose `vmx`/`svm`.
 3. Installs QEMU.
-4. Downloads `qnx-hv-host.tgz` from the release.
+4. Downloads `qnx-hv-host.tgz` from the private URL configured in repository secrets.
 5. Boots the QNX Hypervisor host with `-enable-kvm -cpu host`.
 6. Waits for the `QVM CHECK END` block from the image's `post_start` probe.
 7. Uploads `qnx-host.out` as the `qnx-hypervisor-transcript` artifact.

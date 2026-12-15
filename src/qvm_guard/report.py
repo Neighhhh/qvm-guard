@@ -623,9 +623,9 @@ def _render_simulation(system: HypervisorSystem, simulation: SimulationResult | 
     {legend}
     {table}
     <div class="sim-note">
-      Global fixed-priority preemptive vCPU model with affinity; same-priority jobs are FIFO,
-      unless a vCPU requests round-robin ('r'), in which case the least-recently-run ready
-      vCPU is chosen. It does not model interrupts, host threads, cache effects,
+      Global fixed-priority preemptive vCPU model with affinity; unspecified policy defaults to
+      round-robin (timeslice {simulation.rr_quantum_us} us), explicit f is FIFO, and o is treated as
+      round-robin. It does not model interrupts, host threads, cache effects,
       context-switch cost, or the guest scheduler. Use it to compare placements, not as a
       QNX timing guarantee.
     </div>

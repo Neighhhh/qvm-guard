@@ -9,7 +9,7 @@ until the commands below actually succeed.
 
 ## What you need
 
-- The QNX Hypervisor host image tarball built in Colab (`qnx-hv-host.tgz`).
+- The QNX Hypervisor host image tarball built in Colab (`qnx-hv-host.tgz`), kept private; do not upload it to a public GitHub release.
 - A Linux VM with **nested Intel VT-x** exposed. GCP is the least surprising
   option; Hetzner Cloud does **not** support nested virtualization.
 - About two hours: VM setup, image upload, QEMU boot, and transcript capture.

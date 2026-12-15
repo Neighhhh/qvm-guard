@@ -13,7 +13,12 @@ from .model import build_system
 from .report import render_json, render_text, write_report
 from .rules import exit_code, lint, summarize
 from .sarif import render_sarif
-from .simulation import load_workloads, render_text as render_simulation_text, simulate
+from .simulation import (
+    DEFAULT_RR_QUANTUM_US,
+    load_workloads,
+    render_text as render_simulation_text,
+    simulate,
+)
 
 
 def _load_paths(paths: list[str]) -> list[Path]:
@@ -59,19 +64,34 @@ def _cmd_lint(args) -> int:
     return exit_code(findings)
 
 
-def _build_simulation(system, workloads_path: str | None, horizon_us: int | None = None):
+def _build_simulation(
+    system,
+    workloads_path: str | None,
+    horizon_us: int | None = None,
+    rr_quantum_us: int | None = None,
+):
     if not workloads_path:
         return None
     workloads, horizon = load_workloads(Path(workloads_path), system)
     if horizon_us:
         horizon = horizon_us
-    return simulate(system, workloads, horizon)
+    return simulate(
+        system,
+        workloads,
+        horizon,
+        rr_quantum_us=rr_quantum_us or DEFAULT_RR_QUANTUM_US,
+    )
 
 
 def _cmd_report(args) -> int:
     system = _build(args)
     findings = lint(system)
-    simulation = _build_simulation(system, getattr(args, "workloads", None), getattr(args, "horizon_us", None))
+    simulation = _build_simulation(
+        system,
+        getattr(args, "workloads", None),
+        getattr(args, "horizon_us", None),
+        getattr(args, "rr_quantum_us", None),
+    )
     output = Path(args.html)
     write_report(output, system, findings, simulation)
     print(f"Wrote {output}")
@@ -84,7 +104,9 @@ def _cmd_report(args) -> int:
 
 def _cmd_simulate(args) -> int:
     system = _build(args)
-    simulation = _build_simulation(system, args.workloads, args.horizon_us)
+    simulation = _build_simulation(
+        system, args.workloads, args.horizon_us, getattr(args, "rr_quantum_us", None)
+    )
     if simulation is None:
         raise ValueError("--workloads is required for simulate")
     if args.format == "json":
@@ -213,6 +235,12 @@ def build_parser() -> argparse.ArgumentParser:
     report_parser.add_argument("--html", default="qvm-guard-report.html", help="output HTML path")
     report_parser.add_argument("--workloads", help="workload JSON for the scheduling what-if")
     report_parser.add_argument("--horizon-us", type=int, help="override the simulation horizon")
+    report_parser.add_argument(
+        "--rr-quantum-us",
+        type=int,
+        default=DEFAULT_RR_QUANTUM_US,
+        help=f"round-robin timeslice in microseconds (default {DEFAULT_RR_QUANTUM_US})",
+    )
     report_parser.set_defaults(func=_cmd_report)
 
     simulate_parser = subparsers.add_parser("simulate", help="run the deadline scheduling what-if")
@@ -221,6 +249,12 @@ def build_parser() -> argparse.ArgumentParser:
     simulate_parser.add_argument("--root", help="root directory for guest image checks")
     simulate_parser.add_argument("--workloads", required=True, help="workload JSON")
     simulate_parser.add_argument("--horizon-us", type=int, help="override the simulation horizon")
+    simulate_parser.add_argument(
+        "--rr-quantum-us",
+        type=int,
+        default=DEFAULT_RR_QUANTUM_US,
+        help=f"round-robin timeslice in microseconds (default {DEFAULT_RR_QUANTUM_US})",
+    )
     simulate_parser.add_argument("--format", choices=("text", "json"), default="text")
     simulate_parser.set_defaults(func=_cmd_simulate)
 

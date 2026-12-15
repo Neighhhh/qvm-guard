@@ -121,7 +121,7 @@ footer { margin-top:32px; color:var(--muted); font-size:12px; border-top:1px sol
     <div>
       <div class="panel">
         <div class="toolbar" style="margin-bottom:10px">
-          <button class="primary" data-preset="broken">Broken</button>
+          <button data-preset="broken">Broken</button>
           <button data-preset="priority">Re-prioritise</button>
           <button data-preset="isolate">Isolate</button>
         </div>
@@ -402,6 +402,7 @@ footer { margin-top:32px; color:var(--muted); font-size:12px; border-top:1px sol
     scenarioKey = key;
     scenario = scenarios[key];
     resetState();
+    document.querySelectorAll("[data-preset]").forEach((b) => b.classList.toggle("selected", b.dataset.preset === "broken"));
     render();
   }
 

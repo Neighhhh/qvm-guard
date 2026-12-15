@@ -60,7 +60,7 @@ Each vCPU gets a periodic workload from `workloads.json` (period, execution time
 
 - highest priority first, preemptive;
 - affinity sets are respected, so a vCPU may migrate only inside its cluster/runmask;
-- equal priority is FIFO by default; a vCPU configured with policy `r` uses least-recently-run round-robin;
+- equal priority defaults to QNX round-robin (configurable `--rr-quantum-us`, default 4000 µs); explicit `f` is FIFO; `o` is treated as round-robin;
 - a job that completes after its deadline is reported as **late**; one that never completes in the horizon is **unfinished**;
 - `simulate` exits 2 only when a **safety-critical** task misses (when `criticality` is configured).
 
@@ -128,6 +128,7 @@ Exit codes: `0` clean/info, `1` warnings, `2` errors/critical; `simulate` return
 | QVM026 | warning | unresolved `$env{}` / `$asinfo_start{}` / `$asinfo_length{}` |
 | QVM027 | error | malformed numeric value |
 | QVM028 | warning | two VMs use the same host file as an emulated vdev backend |
+| QVM029 | error | vdev/pass guest range overlaps guest RAM/ROM, or RAM overlaps the x86 LAPIC |
 
 The rule-by-rule QNX mapping is in [`docs/evidence.md`](docs/evidence.md); architecture notes are in [`docs/design.md`](docs/design.md).
 
@@ -150,7 +151,7 @@ python3 -m unittest discover -s tests -v
 make fuzz
 ```
 
-- **73 tests** cover the parser, pass-through model, 28-rule matrix, scheduling, affinity/migration, fixer, CLI, host manifest, QNX's documented example, and the dryrun contrast.
+- **77 tests** cover the parser, pass-through model, 29-rule matrix, scheduling, affinity/migration, fixer, CLI, host manifest, QNX's documented example, and the dryrun contrast.
 - **Every rule** QVM001–QVM028 has a minimal failing and passing fixture in `tests/test_rule_matrix.py`.
 - **Fuzzing:** fixed-seed runs over 1,000,000 parser inputs and 10,000 model inputs with 0 crashes.
 - **SARIF 2.1.0** output works with GitHub Code Scanning and other SARIF consumers.

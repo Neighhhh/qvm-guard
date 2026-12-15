@@ -206,6 +206,11 @@ CASES = [
             base("b", "vdev virtio-blk\n    hostdev /dev/hd1t179"),
         ],
     ),
+    Case(
+        "QVM029",
+        [base().replace("ram 0,1G", "ram 0x80000000,2G")],
+        [base().replace("ram 0,1G", "ram 0x100000,2G")],
+    ),
 ]
 
 
@@ -230,7 +235,7 @@ def lint_case(configs: list[str], host_data: dict) -> set[str]:
 class RuleMatrixTests(unittest.TestCase):
     def test_every_rule_has_failing_and_passing_fixture(self) -> None:
         covered = {case.rule_id for case in CASES}
-        expected = {f"QVM{index:03d}" for index in range(1, 29)}
+        expected = {f"QVM{index:03d}" for index in range(1, 30)}
         self.assertEqual(covered, expected)
 
         for case in CASES:

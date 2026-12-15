@@ -8,6 +8,7 @@ from .model import HypervisorSystem
 
 DEFAULT_HORIZON_US = 10_000
 DEFAULT_PRIORITY = 10
+DEFAULT_RR_QUANTUM_US = 4000
 
 
 @dataclass
@@ -37,6 +38,7 @@ class Job:
     missed: bool = False
     last_pcpu: int | None = None
     last_run: int | None = None
+    rr_used: int = 0
 
 
 @dataclass
@@ -118,6 +120,7 @@ class SimulationResult:
     tasks: list[TaskStats]
     pcpus: list[PcpuStats]
     unmodeled: list[Workload] = field(default_factory=list)
+    rr_quantum_us: int = DEFAULT_RR_QUANTUM_US
 
     @property
     def total_missed(self) -> int:
@@ -137,6 +140,7 @@ class SimulationResult:
             "tasks": [task.to_dict() for task in self.tasks],
             "pcpus": [pcpu.to_dict() for pcpu in self.pcpus],
             "unmodeled": [],
+            "rr_quantum_us": self.rr_quantum_us,
             "summary": {
                 "modeled": len(self.tasks),
                 "unmodeled": 0,
@@ -226,7 +230,23 @@ def _append_segment(segments: list[Segment], pcpu: int, time: int, workload: Wor
         )
 
 
-def simulate(system: HypervisorSystem, workloads: list[Workload], horizon_us: int) -> SimulationResult:
+def _is_rr(policy: str | None) -> bool:
+    # QNX sched defaults to round-robin when no policy is specified. The
+    # configured 'o' policy is treated as round-robin as well; only explicit
+    # 'f' selects FIFO.
+    if policy is None:
+        return True
+    return not policy.strip().lower().startswith("f")
+
+
+def simulate(
+    system: HypervisorSystem,
+    workloads: list[Workload],
+    horizon_us: int,
+    rr_quantum_us: int = DEFAULT_RR_QUANTUM_US,
+) -> SimulationResult:
+    if rr_quantum_us <= 0:
+        raise ValueError("rr_quantum_us must be positive")
     jobs: list[Job] = []
     job_id = 0
     for workload in workloads:
@@ -259,17 +279,22 @@ def simulate(system: HypervisorSystem, workloads: list[Workload], horizon_us: in
         ]
         ready.sort(key=lambda item: -item.workload.priority)
 
+        for job in ready:
+            if _is_rr(job.workload.policy) and job.rr_used >= rr_quantum_us:
+                job.rr_used = 0
+
         ordered: list[Job] = []
         index = 0
         while index < len(ready):
             priority = ready[index].workload.priority
             group = [job for job in ready if job.workload.priority == priority]
-            if any((job.workload.policy or "").lower().startswith("r") for job in group):
-                # Round-robin is approximated by least-recently-run among ready
-                # equal-priority vCPUs. A vCPU with policy 'r' therefore cannot
-                # monopolise the pCPU for the whole tick sequence.
+            if any(_is_rr(job.workload.policy) for job in group):
+                # QNX round-robin: the running vCPU keeps its timeslice until
+                # rr_quantum_us expires, then an equal-priority ready vCPU is
+                # selected least-recently-run first. Explicit 'f' is FIFO.
                 group.sort(
                     key=lambda item: (
+                        0 if (_is_rr(item.workload.policy) and item.rr_used > 0) else 1,
                         item.last_run if item.last_run is not None else -1,
                         item.release,
                         item.job_id,
@@ -298,6 +323,8 @@ def simulate(system: HypervisorSystem, workloads: list[Workload], horizon_us: in
             job.remaining -= 1
             job.last_pcpu = pcpu
             job.last_run = time
+            if _is_rr(job.workload.policy):
+                job.rr_used += 1
             if job.remaining == 0:
                 job.completed_at = time + 1
 
@@ -377,6 +404,7 @@ def simulate(system: HypervisorSystem, workloads: list[Workload], horizon_us: in
         tasks=tasks,
         pcpus=pcpus,
         unmodeled=[],
+        rr_quantum_us=rr_quantum_us,
     )
 
 
@@ -426,7 +454,8 @@ def render_text(result: SimulationResult) -> str:
     lines.append("")
     lines.append(
         "  Model: global fixed-priority preemptive vCPU scheduling with affinity; "
-        "same-priority FIFO, or least-recently-run round-robin when the vCPU policy is 'r'; "
+        f"unspecified policy defaults to round-robin (quantum {result.rr_quantum_us} us), "
+        "explicit 'f' is FIFO, and 'o' is treated as round-robin; "
         "no interrupts, host threads, cache effects, context-switch cost, or guest scheduler."
     )
     return "\n".join(lines)

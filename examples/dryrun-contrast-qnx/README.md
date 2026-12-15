@@ -3,8 +3,8 @@
 These are the QNX-host runtime copies of `../dryrun-contrast/`. They differ only
 where the QNX 8.0 QEMU host required it:
 
-- low guest RAM (`0xa0000`/`0xc0000` layout) instead of the synthetic
-  0x80000000 layouts;
+- low guest RAM (`0xa0000`/`0xc0000` layout) instead of the larger synthetic
+  memory ranges;
 - `pass intr` uses the controller-qualified form
   (`safety-ioapic:57=57`, `infotainment-ioapic:58=57`);
 - `load` points at `/data/hypervisor/guest/ifs.bin`;

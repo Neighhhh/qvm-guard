@@ -3,7 +3,8 @@
 # 11 GB leaves 1 GiB of the 15 GiB guest budget unused for runtime overhead.
 system infotainment-vm
 
-ram 0x80000000,11G
+ram 0x100000,2G
+ram 0x100000000,9G
 load /vm/images/android.img
 
 cpu cluster _cpu-2 sched 12

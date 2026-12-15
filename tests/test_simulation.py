@@ -77,14 +77,18 @@ class SimulationTests(unittest.TestCase):
         workloads = [
             Workload(
                 vm="a", vcpu=0, period_us=1000, exec_us=100, deadline_us=1000,
-                priority=10, affinity=[0], policy="r",
+                priority=10, affinity=[0], policy=None,
             ),
             Workload(
                 vm="b", vcpu=0, period_us=1000, exec_us=100, deadline_us=1000,
-                priority=10, affinity=[0], policy="r",
+                priority=10, affinity=[0], policy=None,
             ),
         ]
-        result = simulate(system, workloads, 100)
+        # Default policy is now QNX-accurate round-robin with a 4000 us quantum.
+        default = simulate(system, workloads, 100)
+        self.assertEqual({task.vm: task.runtime_us for task in default.tasks}, {"a": 100, "b": 0})
+        # A one-microsecond quantum exercises the round-robin rotation itself.
+        result = simulate(system, workloads, 100, rr_quantum_us=1)
         runtimes = {task.vm: task.runtime_us for task in result.tasks}
         self.assertEqual(runtimes, {"a": 50, "b": 50})
         self.assertEqual(result.total_missed, 0)

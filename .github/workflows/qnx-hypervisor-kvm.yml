@@ -1,14 +1,11 @@
 name: qnx-hypervisor-kvm
 
-# Manual only: this boots the QNX Hypervisor host under nested KVM and captures
-# qvm-check. It uses a release asset named qnx-hv-host.tgz from this repository.
+# Manual only: this boots a privately supplied QNX Hypervisor host image under
+# nested KVM and captures qvm-check. QNX binaries are not redistributed through
+# this public repository; configure the QNX_HOST_IMAGE_URL secret to a private
+# (or short-lived signed) URL for qnx-hv-host.tgz.
 on:
   workflow_dispatch:
-    inputs:
-      host_tag:
-        description: "Release tag containing qnx-hv-host.tgz"
-        required: true
-        default: "qnx-host"
 
 permissions:
   contents: read
@@ -45,12 +42,21 @@ jobs:
 
       - name: Download QNX host image
         env:
-          GH_TOKEN: ${{ github.token }}
+          QNX_HOST_IMAGE_URL: ${{ secrets.QNX_HOST_IMAGE_URL }}
+          QNX_HOST_IMAGE_TOKEN: ${{ secrets.QNX_HOST_IMAGE_TOKEN }}
         run: |
+          if [ -z "$QNX_HOST_IMAGE_URL" ]; then
+            echo "Set repository secret QNX_HOST_IMAGE_URL to a private URL for qnx-hv-host.tgz." >&2
+            echo "QNX binaries must not be published in a public release." >&2
+            exit 1
+          fi
           mkdir -p /tmp/qnx-hv
-          gh release download "${{ inputs.host_tag }}" \
-            --pattern qnx-hv-host.tgz \
-            --dir /tmp/qnx-hv
+          if [ -n "$QNX_HOST_IMAGE_TOKEN" ]; then
+            curl -fsSL -H "Authorization: Bearer $QNX_HOST_IMAGE_TOKEN" \
+              "$QNX_HOST_IMAGE_URL" -o /tmp/qnx-hv/qnx-hv-host.tgz
+          else
+            curl -fsSL "$QNX_HOST_IMAGE_URL" -o /tmp/qnx-hv/qnx-hv-host.tgz
+          fi
           tar -xzf /tmp/qnx-hv/qnx-hv-host.tgz -C /tmp/qnx-hv
           find /tmp/qnx-hv -maxdepth 3 -type f | head -30
 

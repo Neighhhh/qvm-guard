@@ -53,11 +53,11 @@ python3 -m unittest discover -s tests -q
 Observed:
 
 ```
-Ran 73 tests
+Ran 77 tests
 OK
 ```
 
-`tests/test_rule_matrix.py` has one minimal failing fixture and one minimal passing fixture for every rule, QVM001 through QVM028. `tests/test_pass_through.py` separately covers block and inline `pass` parsing, overlapping host ranges, duplicate host vectors, per-VM guest IRQ numbers, and the QVM028-vs-QVM009 distinction.
+`tests/test_rule_matrix.py` has one minimal failing fixture and one minimal passing fixture for every rule, QVM001 through QVM029. `tests/test_pass_through.py` separately covers block and inline `pass` parsing, overlapping host ranges, duplicate host vectors, per-VM guest IRQ numbers, and the QVM028-vs-QVM009 distinction.
 
 ## Parser and model fuzzing
 
@@ -279,12 +279,17 @@ qvm dryrun exit: 0
 
 Transcript: [`qnx/runtime/qnx-hypervisor-dryrun-3-vms.log`](qnx/runtime/qnx-hypervisor-dryrun-3-vms.log).
 
-The copies were adapted for the QNX host: low guest-memory layout (the original
-0x80000000 ranges collided with the lapic or the guest-image mapping), controller-
+The `Failed to arm a resource manager: Function not implemented` line from the
+safety run is also emitted by QNX's own built-in sample config in
+[`qnx-hypervisor-dryrun-sample.log`](qnx/runtime/qnx-hypervisor-dryrun-sample.log);
+it is not an error introduced by the QVM Guard example.
+
+The copies were adapted for the QNX host: low guest-memory layout, controller-
 qualified `pass intr` syntax (for example `intr safety-ioapic:57=57`), and the
 host's `/data/hypervisor/guest/ifs.bin` + `/dev/qvmdisk0` paths. They are not the
 unchanged synthetic files, and a per-VM `qvm` process cannot see their cross-VM
-conflicts anyway. QVM Guard catches those on the original files.
+conflicts anyway. QVM Guard catches those on both the original and runtime
+files.
 
 ## Static report screenshots
 

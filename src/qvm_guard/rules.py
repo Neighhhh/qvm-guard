@@ -607,6 +607,90 @@ def _loc_label(loc: tuple[int, int]) -> str:
     return f"{start:#x}-{start + length - 1:#x}"
 
 
+
+X86_LAPIC_START = 0xFEE00000
+X86_LAPIC_END = 0xFEE01000
+
+
+def _ranges_overlap(a_start: int, a_end: int, b_start: int, b_end: int) -> bool:
+    return a_start < b_end and b_start < a_end
+
+
+def rule_guest_memory_conflicts(system: HypervisorSystem) -> list[Finding]:
+    """QVM029: guest RAM/ROM must not overlap MMIO devices or the x86 LAPIC."""
+    findings: list[Finding] = []
+    for vm in system.vms:
+        memory = [
+            region
+            for region in vm.memory
+            if region.kind in {"ram", "rom"} and region.resolved_start is not None
+        ]
+
+        for vdev in vm.vdevs:
+            if vdev.loc is None:
+                continue
+            start, length = vdev.loc
+            # QNX's documented x86 example places legacy 8259 vdevs at I/O
+            # ports 0x20/0xa0, not in the guest physical memory map.
+            if vdev.type == "8259" and start < 0x1000:
+                continue
+            end = start + max(length, 1)
+            for region in memory:
+                if _ranges_overlap(start, end, region.resolved_start, region.end):
+                    findings.append(
+                        Finding(
+                            "QVM029",
+                            "error",
+                            f"{vm.name}: vdev {vdev.display_name} loc {_loc_label(vdev.loc)} overlaps "
+                            f"guest {region.kind} {region.range_label()}.",
+                            file=str(vdev.source),
+                            line=vdev.line,
+                            vm=vm.name,
+                            fix="Move the vdev loc outside guest RAM/ROM, or move the RAM region.",
+                        )
+                    )
+
+        for passthrough in vm.passthrough:
+            for loc in _pass_locations(passthrough):
+                if loc.kind != "mem" or loc.guest_start is None or loc.length is None:
+                    continue
+                start = loc.guest_start
+                end = start + loc.length
+                for region in memory:
+                    if _ranges_overlap(start, end, region.resolved_start, region.end):
+                        findings.append(
+                            Finding(
+                                "QVM029",
+                                "error",
+                                f"{vm.name}: pass loc mem:{loc.raw} maps into guest {region.kind} "
+                                f"{region.range_label()}.",
+                                file=str(passthrough.source),
+                                line=passthrough.line,
+                                vm=vm.name,
+                                fix="Pass a host range that does not overlap guest RAM/ROM.",
+                            )
+                        )
+
+        if system.host.arch == "x86_64":
+            for region in memory:
+                if _ranges_overlap(
+                    region.resolved_start, region.end, X86_LAPIC_START, X86_LAPIC_END
+                ):
+                    findings.append(
+                        Finding(
+                            "QVM029",
+                            "error",
+                            f"{vm.name}: guest {region.kind} {region.range_label()} overlaps the "
+                            "x86 LAPIC page 0xfee00000-0xfee00fff.",
+                            file=str(region.source),
+                            line=region.line,
+                            vm=vm.name,
+                            fix="Use a split x86_64 memory map that leaves the LAPIC page free.",
+                        )
+                    )
+    return findings
+
+
 def rule_mmio_overlap(system: HypervisorSystem) -> list[Finding]:
     findings: list[Finding] = []
     for vm in system.vms:
@@ -1012,6 +1096,7 @@ RULES = (
     rule_pass_through_conflicts,
     rule_shared_backing_file,
     rule_mmio_overlap,
+    rule_guest_memory_conflicts,
     rule_interrupt_reference,
     rule_missing_images,
     rule_duplicate_vdev_names,

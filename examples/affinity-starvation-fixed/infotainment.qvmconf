@@ -1,7 +1,7 @@
 # Infotainment VM: fixed by giving each vCPU its own pCPU.
 system infotainment-vm
 
-ram 0x80000000,2G
+ram 0x100000,2G
 load /vm/images/infotainment.ifs
 
 cpu cluster _cpu-1 sched 12

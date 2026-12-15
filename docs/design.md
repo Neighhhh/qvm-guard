@@ -62,7 +62,7 @@ and the timeline can be tested independently.
 - Options can establish contexts (`system`, `cpu`, `vdev`, `pass`).
 - A directive stores its context path, option name, arguments, source file, and line number.
 - Repeated options in a context are preserved in order; the model assumes the last scalar value wins and QVM022 makes that assumption visible.
-- Unknown options are preserved and reported as `QVM015` warnings.
+- Unknown vdev types are preserved and reported as `QVM015` info; unknown options are preserved as tokens.
 
 ### Resource model
 
@@ -114,7 +114,7 @@ The simulator models a periodic job per vCPU: release at `period` multiples,
 ready vCPUs to free pCPUs globally:
 
 - highest priority first; FIFO within equal priority by default;
-- a vCPU with policy `r` uses least-recently-run round-robin among ready equals;
+- unspecified policy defaults to QNX round-robin with a configurable timeslice (default 4000 µs); explicit `f` is FIFO and `o` is treated as round-robin;
 - at most one vCPU per pCPU per tick;
 - a vCPU stays on its previous pCPU when that pCPU is free and in its affinity,
   otherwise it may migrate to another allowed pCPU;
@@ -161,8 +161,9 @@ of scope; the report states this explicitly.
 | QVM026 | warning | unresolved textual substitution |
 | QVM027 | error | malformed numeric value |
 | QVM028 | warning | two VMs use the same host file as an emulated vdev backend |
+| QVM029 | error | guest RAM/ROM overlaps a vdev or pass mapping, or the x86 LAPIC |
 
-Severities are stable and documented; there are 28 rules. Rules are pure functions over the model, so they are easy to test and extend.
+Severities are stable and documented; there are 29 rules. Rules are pure functions over the model, so they are easy to test and extend.
 
 ### CLI
 

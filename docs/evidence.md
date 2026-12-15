@@ -106,7 +106,7 @@ The simulator is a design-time model, not a QNX timing claim. It uses the vCPU p
 
 - highest priority first, one vCPU per pCPU;
 - a vCPU stays on its previous pCPU when possible and may migrate within its affinity;
-- equal priority is FIFO by default; a vCPU whose policy is `r` uses least-recently-run round-robin among ready equals;
+- equal priority defaults to QNX round-robin with a configurable timeslice (default 4000 µs); explicit `f` is FIFO and `o` is treated as round-robin;
 - jobs that complete after the deadline are counted as **late**; jobs with no completion in the horizon are **unfinished**; both are deadline misses;
 - `simulate` exits 2 only for safety-critical misses when a `criticality` map is present.
 
@@ -147,7 +147,7 @@ This is the system-level gap QVM Guard fills. The optional `qnx/validate-with-qv
 
 ## Verification
 
-- 73 unit tests, including a 1-to-1 failing/passing fixture matrix for all 28 rules and affinity/migration scenarios.
+- 77 unit tests, including a 1-to-1 failing/passing fixture matrix for all 29 rules and affinity/migration scenarios.
 - QNX's documented VM configuration example is parsed with zero critical/error/warning findings.
 - Fuzzing: 1,000,000 parser inputs and 10,000 model inputs, 0 crashes (fixed seed).
 - SARIF 2.1.0 output for GitHub Code Scanning.

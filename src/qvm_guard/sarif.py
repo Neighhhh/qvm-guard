@@ -37,6 +37,7 @@ RULE_TITLES = {
     "QVM026": "unresolved textual substitution",
     "QVM027": "malformed numeric value",
     "QVM028": "shared host backing file for emulated vdevs",
+    "QVM029": "guest memory overlaps a vdev, pass-through mapping, or the x86 LAPIC",
 }
 
 SARIF_LEVEL = {
