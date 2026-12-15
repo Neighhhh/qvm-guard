@@ -211,7 +211,7 @@ def parse_qnx_dump(
             }
             continue
         aps_row = re.match(
-            r"^\s*([A-Za-z_][A-Za-z0-9_.-]{1,31})\s+(\d+(?:\.\d+)?)%\s+(?:\d+(?:\.\d+)?\s*(?:ms|us|%)|--)\b",
+            r"^\s*([A-Za-z_][A-Za-z0-9_.-]{1,31})\s+(\d+(?:\.\d+)?)%\s+(?:\d+(?:\.\d+)?\s*(?:ms|us|%)|--)(?=\s|$)",
             line,
         )
         if aps_row and aps_row.group(1).lower() not in {"total", "partition", "name", "cpu", "freemem"}:

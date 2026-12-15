@@ -5,6 +5,7 @@ import hmac
 import inspect
 import ipaddress
 import json
+import math
 import os
 import re
 import secrets
@@ -56,7 +57,7 @@ class _HttpError(Exception):
 def _read_workspace_files(workspace: Path) -> tuple[dict[str, str], str | None, str | None]:
     configs: dict[str, str] = {}
     for path in sorted(workspace.glob("*.qvmconf")):
-        if path.is_symlink():
+        if path.is_symlink() or not path.is_file():
             continue
         configs[path.name] = path.read_text(encoding="utf-8", errors="replace")
     host_path = workspace / "host.json"
@@ -168,7 +169,7 @@ def _optional_int(
     if isinstance(value, int):
         parsed = value
     elif isinstance(value, float):
-        if not os.path.isfinite(value) or not value.is_integer():
+        if not math.isfinite(value) or not value.is_integer():
             raise ValueError(f"{field} must be an integer")
         parsed = int(value)
     elif isinstance(value, str):
@@ -197,12 +198,9 @@ def _run_build_system(
     if support.get("root"):
         kwargs["root"] = root
     if support.get("include_root"):
-        if copied_includes or include_root is None:
-            # Includes live in the temporary copy of the workspace; confine
-            # the engine to that copy.
-            kwargs["include_root"] = temp_dir
-        else:
-            kwargs["include_root"] = include_root
+        # Includes are copied into (or must stay within) the temporary
+        # workspace; confine the engine to that copy unconditionally.
+        kwargs["include_root"] = temp_dir
     if support.get("env"):
         kwargs["env"] = dict(env or {})
     if support.get("root") or support.get("include_root") or support.get("env"):
@@ -273,6 +271,18 @@ def _populate_temp_workspace(
         tokens = sorted(_include_tokens(text, base_dir), key=len, reverse=True)
         for token_value in tokens:
             raw = token_value[1:]
+            if workspace_abs is None:
+                # No workspace root: allow in-memory config references below,
+                # but block every filesystem include before the engine sees it.
+                if not Path(raw).is_absolute():
+                    candidate = os.path.normpath(
+                        os.path.join(os.path.dirname(dest_rel), raw)
+                    )
+                    if not candidate.startswith("..") and candidate in config_names:
+                        saw_include = True
+                        continue
+                text = text.replace(token_value, _BLOCKED_INCLUDE_TOKEN)
+                continue
             resolved = _resolve_include_target(raw, base_dir)
             target_rel: Path | None = None
             if workspace_abs is not None:
@@ -554,7 +564,7 @@ def preview_workspace_fix(
                 copied_includes=vcopied,
                 env=env if env is not None else {},
             )
-            remaining = lint(verified)
+            remaining, _ = apply_suppressions(verified, lint(verified))
         return {
             "strategy": strategy,
             "applied": result.applied,
@@ -849,6 +859,9 @@ tr:last-child td { border-bottom:none; }
   async function analyze() {
     setStatus("Analyzing…");
     try {
+      const apsInput = document.getElementById("inp-aps");
+      const apsRaw = apsInput.value.trim();
+      const apsWindow = apsRaw === "" ? null : Number(apsRaw);
       const res = await fetch("/api/analyze", {
         method: "POST",
         headers: postHeaders(),
@@ -857,7 +870,7 @@ tr:last-child td { border-bottom:none; }
           host_text: state.host_text,
           workloads_text: state.workloads_text,
           rr_quantum_us: Number(document.getElementById("inp-rr").value) || 4000,
-          aps_window_us: Number(document.getElementById("inp-aps").value) || 1000,
+          aps_window_us: Number.isFinite(apsWindow) ? apsWindow : null,
           switch_overhead_us: Math.max(0, Number(document.getElementById("inp-sw").value) || 0),
         }),
       });

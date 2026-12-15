@@ -545,23 +545,40 @@ def _compute_analytical_wcrt_by_index(
         higher: list[tuple[int, Workload]] = []
         periodic_equal: list[tuple[int, Workload]] = []
         blocking_equal: list[tuple[int, Workload]] = []
+        other_peers: list[tuple[int, Workload]] = []
+        unschedulable = False
+        self_rr = _is_rr(workload.policy)
         for peer_index in peers:
             if peer_index == index:
                 continue
             peer = workloads[peer_index]
             if peer.exec_us <= 0:
                 continue
+            other_peers.append((peer_index, peer))
             if peer.priority > workload.priority:
                 higher.append((peer_index, peer))
             elif peer.priority == workload.priority:
-                if _is_rr(peer.policy) and _is_rr(workload.policy):
+                peer_rr = _is_rr(peer.policy)
+                if self_rr != peer_rr:
+                    # Mixed equal-priority RR and FIFO has no closed-form
+                    # fixed-priority RTA bound.
+                    unschedulable = True
+                    break
+                if self_rr:
+                    if switch_overhead_us > 0:
+                        # Equal-priority RR with non-zero switch overhead needs
+                        # a full busy-period analysis.
+                        unschedulable = True
+                        break
                     periodic_equal.append((peer_index, peer))
-                elif peer_index < index:
-                    # Same-priority FIFO threads are non-preemptive.  A peer
-                    # that is ahead in the ready queue can block at most one
-                    # job at the critical instant; it does not interfere
-                    # periodically like a higher-priority preemptive task.
+                else:
+                    # Same-priority FIFO threads are non-preemptive. Include
+                    # every same-priority FIFO peer conservatively: without a
+                    # known ready-queue order any peer can block one job.
                     blocking_equal.append((peer_index, peer))
+        if unschedulable:
+            result[index] = None
+            continue
 
         periodic = higher + periodic_equal
         if any(peer.period_us <= 0 for _, peer in periodic):
@@ -579,8 +596,12 @@ def _compute_analytical_wcrt_by_index(
         blocking = sum(peer.exec_us for _, peer in blocking_equal)
         if len(blocking_equal) > 1:
             blocking += (len(blocking_equal) - 1) * overhead
+        # A task release may land in the middle of another peer's context
+        # switch on a shared pCPU and wait up to switch_overhead_us - 1 extra
+        # microseconds for that switch to finish.
+        mid_switch_blocking = overhead - 1 if overhead > 0 and other_peers else 0
 
-        base_response = workload.exec_us + overhead + blocking
+        base_response = workload.exec_us + overhead + blocking + mid_switch_blocking
         response = base_response
         converged = False
         for _ in range(4096):
@@ -779,6 +800,25 @@ def simulate(
         _strict_int_arg(f"{label}.exec_us", workload.exec_us, minimum=0)
         _strict_int_arg(f"{label}.deadline_us", workload.deadline_us, minimum=1)
         _strict_int_arg(f"{label}.priority", workload.priority)
+        if workload.sporadic is not None:
+            _strict_int_arg(
+                f"{label}.sporadic.low_priority", workload.sporadic.low_priority
+            )
+            _strict_int_arg(
+                f"{label}.sporadic.max_replenishments",
+                workload.sporadic.max_replenishments,
+                minimum=0,
+            )
+            _strict_int_arg(
+                f"{label}.sporadic.replenishment_period_us",
+                workload.sporadic.replenishment_period_us,
+                minimum=1,
+            )
+            _strict_int_arg(
+                f"{label}.sporadic.initial_budget_us",
+                workload.sporadic.initial_budget_us,
+                minimum=0,
+            )
 
     estimated_jobs = sum(
         (horizon_us + workload.period_us - 1) // workload.period_us
@@ -1133,7 +1173,11 @@ def simulate(
 
             if _is_rr(workload.policy):
                 band = bands.get(job.band_priority)
-                if band is not None and len(band) > 1:
+                if band is not None and any(
+                    other is not job
+                    and pcpu in valid_affinity[other.workload_index]
+                    for other in band
+                ):
                     remaining_quantum = rr_quantum_us - job.rr_used
                     if remaining_quantum <= 0:
                         remaining_quantum = 1
@@ -1176,25 +1220,35 @@ def simulate(
                     by_part = part_priority_by_pcpu.setdefault(pcpu, {})
                     if part not in by_part or priority > by_part[part]:
                         by_part[part] = priority
-            for pcpu, (job, mode) in assignments.items():
+            for (hist_pcpu, part), history in aps_histories.items():
+                budget = aps_budgets.get(part, 0)
+                if budget <= 0 or history.used < budget:
+                    continue
+                candidates = part_priority_by_pcpu.get(hist_pcpu, {})
+                assignment = assignments.get(hist_pcpu)
+                if assignment is None:
+                    # Idle pCPU: a ready job of this partition could migrate
+                    # here (becoming in-budget) when the history ages out.
+                    if part not in candidates:
+                        continue
+                    rescue = history.rescue_time(now, budget, window_us)
+                    if rescue is not None and rescue > now:
+                        step = min(step, rescue - now)
+                    continue
+                job, mode = assignment
                 if job is None or mode == "switch":
                     continue
                 owner_part = effective_partition(job.workload)
+                if part == owner_part:
+                    continue
                 owner_priority = effective_priority(job)
-                candidates = part_priority_by_pcpu.get(pcpu, {})
-                for (hist_pcpu, part), history in aps_histories.items():
-                    if hist_pcpu != pcpu or part == owner_part:
-                        continue
-                    budget = aps_budgets.get(part, 0)
-                    if budget <= 0 or history.used < budget:
-                        continue
-                    candidate_priority = candidates.get(part)
-                    if candidate_priority is None:
-                        continue
-                    if mode == "borrow" or candidate_priority >= owner_priority:
-                        rescue = history.rescue_time(now, budget, window_us)
-                        if rescue is not None and rescue > now:
-                            step = min(step, rescue - now)
+                candidate_priority = candidates.get(part)
+                if candidate_priority is None:
+                    continue
+                if mode == "borrow" or candidate_priority >= owner_priority:
+                    rescue = history.rescue_time(now, budget, window_us)
+                    if rescue is not None and rescue > now:
+                        step = min(step, rescue - now)
 
         if step < 1:
             step = 1

@@ -53,11 +53,11 @@ python3 -m unittest discover -s tests -q
 Observed:
 
 ```
-Ran 289 tests
+Ran 310 tests
 OK
 ```
 
-`tests/test_rule_matrix.py` has one minimal failing fixture and one minimal passing fixture for every rule, QVM001 through QVM031. `tests/test_pass_through.py` separately covers block and inline `pass` parsing, overlapping host ranges, duplicate host vectors, per-VM guest IRQ numbers, and the QVM028-vs-QVM009 distinction. `tests/test_ux.py` covers `qvm-guard explain` across all 31 rules, `host.json`/`workloads.json` auto-discovery, source-snippet diagnostics, and the HTML verdict banner. `tests/test_flagship.py` covers QNX APS sliding-window budgets + free-time borrowing, QNX Sporadic Server budget depletion/replenishment, analytical WCRT/slack/hyperperiod, SVG topology & guest-physical memory maps, multi-strategy `--strategy isolate|reprioritize|aps` + `--dry-run`, all 4 `qvm-guard init` board scaffolds, `studio` API (including live APS strategy preview), `diff --format markdown`, `watch --once`, and `action.yml`. The audit regression suites (`test_scheduler_audit.py`, `test_parser_audit.py`, `test_rules_audit.py`, `test_fixer_audit.py`, `test_scaffold_audit.py`, `test_dryrun_audit.py`, `test_studio_audit.py`, `test_sarif_audit.py`, `test_diff_audit.py`, `test_explain_audit.py`, `test_interactive_action_audit.py`, `test_report_cli_audit.py`, `test_docs_audit.py`) cover APS multi-pCPU budgets, overloaded WCRT, FIFO/RR, 0% APS partitions, event-driven performance, parser fuzz/build validation, pass forms, overlap sweeps, `@include` confinement, Studio CSRF/Host/Origin/symlink/include/env security, SARIF schema validity, fixer idempotency/data preservation, dryrun parsing, action shell execution, headless browser smoke, report exit codes, and docs/notebook consistency.
+`tests/test_rule_matrix.py` has one minimal failing fixture and one minimal passing fixture for every rule, QVM001 through QVM031. `tests/test_pass_through.py` separately covers block and inline `pass` parsing, overlapping host ranges, duplicate host vectors, per-VM guest IRQ numbers, and the QVM028-vs-QVM009 distinction. `tests/test_ux.py` covers `qvm-guard explain` across all 31 rules, `host.json`/`workloads.json` auto-discovery, source-snippet diagnostics, and the HTML verdict banner. `tests/test_flagship.py` covers QNX APS sliding-window budgets + free-time borrowing, QNX Sporadic Server budget depletion/replenishment, analytical WCRT/slack/hyperperiod, SVG topology & guest-physical memory maps, multi-strategy `--strategy isolate|reprioritize|aps` + `--dry-run`, all 4 `qvm-guard init` board scaffolds, `studio` API (including live APS strategy preview), `diff --format markdown`, `watch --once`, and `action.yml`. The audit regression suites (`test_scheduler_audit.py`, `test_parser_audit.py`, `test_rules_audit.py`, `test_fixer_audit.py`, `test_scaffold_audit.py`, `test_dryrun_audit.py`, `test_studio_audit.py`, `test_sarif_audit.py`, `test_diff_audit.py`, `test_explain_audit.py`, `test_interactive_action_audit.py`, `test_report_cli_audit.py`, `test_docs_audit.py`, `test_pre_freeze_audit.py`) cover APS multi-pCPU budgets, overloaded WCRT, FIFO/RR, 0% APS partitions, event-driven performance, parser fuzz/build validation, pass forms, overlap sweeps, `@include` confinement, Studio CSRF/Host/Origin/symlink/include/env security, SARIF schema validity, fixer idempotency/data preservation, dryrun parsing, action shell execution, headless browser smoke, report exit codes, and docs/notebook consistency.
 
 ## Parser and model fuzzing
 
@@ -70,7 +70,7 @@ Observed:
 ```
 parser: 1,000,000 inputs, 0 crashes
 model:  10,000 inputs, 0 crashes
-elapsed: 194.8s
+elapsed: 188.0s
 ```
 
 The parser fuzz corpus includes comments, inline suppressions, includes, quoted/unterminated strings, braces, invalid/negative numbers, substitutions, sporadic specs, and `cpu`/`vdev`/`pass` contexts. The model fuzz corpus exercises `build_system`, `lint()`, and `simulate()` against a deterministic synthetic host, asserting job-accounting and timeline-segment invariants on every input.

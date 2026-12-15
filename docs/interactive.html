@@ -2515,6 +2515,7 @@ vdev virtio-blk
         applyVcpuEdits([
           { vm: "safety-vm", vcpu: 0, partition: "safety_aps" },
           { vm: "infotainment-vm", vcpu: 0, partition: "ivi_aps" },
+          { vm: "cluster-vm", vcpu: 0, partition: "safety_aps" },
         ]);
       }
       refresh();

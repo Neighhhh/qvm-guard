@@ -49,7 +49,7 @@ It is complementary: use it before `qvm` and alongside trace analysis after boot
 
 ## How is it tested?
 
-- 289 unit tests, including a 1-to-1 failing/passing fixture matrix for all 31 rules, APS/Sporadic/WCRT engine tests, all 4 `init` board scaffolds, local `studio` API, PR Markdown diff, CLI auto-discovery/`explain`, and affinity/migration scenarios.
+- 310 unit tests, including a 1-to-1 failing/passing fixture matrix for all 31 rules, APS/Sporadic/WCRT engine tests, all 4 `init` board scaffolds, local `studio` API, PR Markdown diff, CLI auto-discovery/`explain`, and affinity/migration scenarios.
 - QNX's own documented `.qvmconf` example is a compatibility fixture.
 - `scripts/fuzz.py` exercises parser, model, lint, and simulation invariants with fixed-seed fuzzing.
 - `qvm-guard lint --format sarif` emits SARIF 2.1.0 for GitHub Code Scanning and other SARIF consumers.

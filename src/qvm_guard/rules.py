@@ -1382,12 +1382,17 @@ def _normalized_pass_intrs(passthrough: object, vm: VM | None = None) -> list[_N
     if entries:
         for raw, source, line in entries:
             intr = _parse_pass_intr_spec(raw, source, line)
-            # Backfill from the model's parsed list if raw parsing left a gap.
-            if intr.parse_error:
+            # Backfill from the model's parsed list only when the raw form did
+            # not contain an explicit "=host" token, and only for the matching
+            # guest interrupt. Never clear a parse error on malformed host text.
+            if intr.parse_error and "=" not in intr.raw:
                 for guest, host_vector in getattr(passthrough, "intrs", []) or []:
-                    if host_vector is not None and intr.host_vector is None:
+                    if (
+                        host_vector is not None
+                        and intr.host_vector is None
+                        and guest == intr.guest
+                    ):
                         intr.host_vector = host_vector
-                        intr.parse_error = None
                         break
             result.append(intr)
         return result
@@ -1729,13 +1734,14 @@ def _ranges_overlap(a_start: int, a_end: int, b_start: int, b_end: int) -> bool:
 
 
 def _is_x86_io_port_vdev(system: HypervisorSystem, vdev: VDev, start: int) -> bool:
-    return (
-        system.host.arch in {"x86_64", None}
-        and (
-            getattr(vdev, "loc_kind", None) == "io"
-            or (vdev.type in X86_IO_PORT_VDEVS and 0 <= start < 0x10000)
-        )
-    )
+    if system.host.arch not in {"x86_64", None}:
+        return False
+    raw = str(getattr(vdev, "loc_raw", "") or "").strip().lower()
+    if raw.startswith("mem:"):
+        return False
+    if getattr(vdev, "loc_kind", None) == "io" or raw.startswith("io:"):
+        return True
+    return vdev.type in X86_IO_PORT_VDEVS and 0 <= start < 0x10000
 
 
 def rule_guest_memory_conflicts(system: HypervisorSystem) -> list[Finding]:
@@ -1875,31 +1881,33 @@ def rule_guest_memory_conflicts(system: HypervisorSystem) -> list[Finding]:
 def rule_mmio_overlap(system: HypervisorSystem) -> list[Finding]:
     findings: list[Finding] = []
     for vm in system.vms:
-        regions = sorted(
-            [
+        by_space: dict[str, list[tuple[VDev, int, int]]] = {"mem": [], "io": []}
+        for vdev in vm.vdevs:
+            if vdev.loc is None:
+                continue
+            space = "io" if getattr(vdev, "loc_kind", None) == "io" else "mem"
+            by_space[space].append(
                 (vdev, vdev.loc[0], vdev.loc[0] + max(vdev.loc[1], 1))
-                for vdev in vm.vdevs
-                if vdev.loc is not None
-            ],
-            key=lambda item: item[1],
-        )
-        for index, (curr_vdev, curr_start, curr_end) in enumerate(regions):
-            for prev_vdev, prev_start, prev_end in regions[:index]:
-                if not _ranges_overlap(prev_start, prev_end, curr_start, curr_end):
-                    continue
-                findings.append(
-                    _make_finding(
-                        "QVM011",
-                        "error",
-                        f"{vm.name}: vdev {curr_vdev.display_name} loc {_loc_label(curr_vdev.loc)} overlaps "
-                        f"{prev_vdev.display_name} loc {_loc_label(prev_vdev.loc)}.",
-                        file=curr_vdev.source,
-                        line=curr_vdev.line,
-                        vm=vm.name,
-                        fix="Move one vdev to a free MMIO address.",
-                        related=_vdev_refs(curr_vdev) + _vdev_refs(prev_vdev),
+            )
+        for space in ("mem", "io"):
+            regions = sorted(by_space[space], key=lambda item: item[1])
+            for index, (curr_vdev, curr_start, curr_end) in enumerate(regions):
+                for prev_vdev, prev_start, prev_end in regions[:index]:
+                    if not _ranges_overlap(prev_start, prev_end, curr_start, curr_end):
+                        continue
+                    findings.append(
+                        _make_finding(
+                            "QVM011",
+                            "error",
+                            f"{vm.name}: vdev {curr_vdev.display_name} loc {_loc_label(curr_vdev.loc)} overlaps "
+                            f"{prev_vdev.display_name} loc {_loc_label(prev_vdev.loc)}.",
+                            file=curr_vdev.source,
+                            line=curr_vdev.line,
+                            vm=vm.name,
+                            fix="Move one vdev to a free MMIO address.",
+                            related=_vdev_refs(curr_vdev) + _vdev_refs(prev_vdev),
+                        )
                     )
-                )
     return findings
 
 

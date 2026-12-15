@@ -1117,7 +1117,11 @@ def _render_simulation(system: HypervisorSystem, simulation: SimulationResult | 
             pcpu_text = "affinity " + ",".join(str(pcpu) for pcpu in task.affinity)
         utilization = f"{task.runtime_us / horizon_us * 100:.1f}%"
         row_class = ' class="miss-row"' if task.missed else ""
-        wcrt_text = f"{task.wcrt_us} us" if task.wcrt_us is not None else "unschedulable"
+        wcrt_text = (
+            f"{task.wcrt_us} us"
+            if task.wcrt_us is not None
+            else ("n/a" if task.missed == 0 else "unschedulable")
+        )
         if task.slack_us is None:
             slack_cls = "slack-bad"
             slack_text = "unschedulable"

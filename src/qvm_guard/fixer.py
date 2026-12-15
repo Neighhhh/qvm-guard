@@ -1596,8 +1596,8 @@ def write_fixed(
                         while f"{stem}-{index}{suffix}" in used_rel:
                             index += 1
                         name = f"{stem}-{index}{suffix}"
-                used_rel.add(name)
                 out_path = eval_root / name
+                used_rel.add(out_path.relative_to(eval_root).as_posix())
                 root_out[source] = out_path
                 out_to_orig[out_path] = source
                 out_context[out_path] = source
@@ -1635,7 +1635,7 @@ def write_fixed(
                         )
                     candidate_out = eval_root / rel
                     if (
-                        candidate_out.as_posix() in used_rel
+                        rel.as_posix() in used_rel
                         and out_to_orig.get(candidate_out) != included
                     ):
                         parent_rel = Path(rel).parent
@@ -1646,14 +1646,14 @@ def write_fixed(
                             alt_rel = parent_rel / f"{stem}-{index}{suffix}"
                             alt_out = eval_root / alt_rel
                             if (
-                                alt_out.as_posix() not in used_rel
+                                alt_rel.as_posix() not in used_rel
                                 or out_to_orig.get(alt_out) == included
                             ):
                                 rel = alt_rel
                                 candidate_out = alt_out
                                 break
                             index += 1
-                    used_rel.add(candidate_out.as_posix())
+                    used_rel.add(rel.as_posix())
                     out_to_orig[candidate_out] = included
                     out_context[candidate_out] = source
                     include_map[included_resolved] = candidate_out
@@ -1756,9 +1756,18 @@ def write_fixed(
         env = None
         if system.parsed_files:
             env = getattr(system.parsed_files[0], "env", None)
-        result.remaining = lint(build_system(eval_files, system.host, system.root, env=env))
+        include_root = None if effective_in_place else eval_root
+        rebuilt = build_system(
+            eval_files,
+            system.host,
+            system.root,
+            include_root=include_root,
+            env=env,
+        )
+        result.remaining = _active_findings(rebuilt)
 
         if not dry_run and output_dir is not None:
+            output_dir.mkdir(parents=True, exist_ok=True)
             diff_path = output_dir / "diff.patch"
             diff_path.write_text(result.diff_text, encoding="utf-8")
             result.diff_path = diff_path

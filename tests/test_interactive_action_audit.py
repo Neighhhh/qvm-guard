@@ -473,14 +473,26 @@ class InteractiveBrowserSmokeTests(unittest.TestCase):
 """
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
+            home = root / "home"
+            xdg_config = root / "xdg-config"
+            xdg_cache = root / "xdg-cache"
+            for directory in (home, xdg_config, xdg_cache):
+                directory.mkdir(parents=True, exist_ok=True)
             harness = root / "interactive_smoke.html"
             harness.write_text(page.replace("</body>", injected + "\n</body>"), encoding="utf-8")
+            env = {
+                **os.environ,
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(xdg_config),
+                "XDG_CACHE_HOME": str(xdg_cache),
+            }
             result = subprocess.run(
                 [
                     self.chromium,
                     "--headless=new",
                     "--no-sandbox",
                     "--disable-gpu",
+                    "--disable-crash-reporter",
                     f"--user-data-dir={root / 'profile'}",
                     "--disable-background-networking",
                     "--disable-dev-shm-usage",
@@ -491,6 +503,7 @@ class InteractiveBrowserSmokeTests(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 timeout=45,
+                env=env,
             )
             match = re.search(r'<pre id="audit-result">(.*?)</pre>', result.stdout, re.S)
             self.assertIsNotNone(match, result.stderr[-2000:])

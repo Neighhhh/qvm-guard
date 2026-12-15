@@ -242,11 +242,19 @@ def _cmd_simulate(args) -> int:
 
 def _cmd_fix(args) -> int:
     system = _build(args)
-    findings = lint(system)
+    findings, suppressed = _lint_for_args(system, args)
     strategy = getattr(args, "strategy", "isolate")
     dry_run = bool(getattr(args, "dry_run", False))
+    in_place = bool(getattr(args, "in_place", False))
     print("Before fix:")
-    print(render_text(system, findings, host_source=getattr(args, "_resolved_host", None)))
+    print(
+        render_text(
+            system,
+            findings,
+            suppressed=suppressed,
+            host_source=getattr(args, "_resolved_host", None),
+        )
+    )
     print()
 
     result = write_fixed(
@@ -254,12 +262,19 @@ def _cmd_fix(args) -> int:
         None if dry_run else Path(args.out),
         strategy=strategy,
         dry_run=dry_run,
-        in_place=bool(getattr(args, "in_place", False)),
+        in_place=in_place,
     )
     if dry_run:
         print(f"Dry run (strategy={strategy}; no files written):")
         if result.diff_text.strip():
             print(result.diff_text.rstrip())
+    elif in_place:
+        print(
+            f"Updated {len(result.files)} config(s) in place (strategy={strategy}); "
+            f"diff artifacts in {result.output_dir}"
+        )
+        if result.diff_path:
+            print(f"Diff: {result.diff_path}")
     else:
         print(f"Wrote {len(result.files)} fixed config(s) to {result.output_dir} (strategy={strategy})")
         if result.diff_path:
@@ -429,9 +444,9 @@ def _cmd_verify(args) -> int:
         write_report(output, system, findings, simulation, suppressed=suppressed, dryrun=dryrun)
         print()
         print(f"Wrote {output}")
-    if not dryrun.ok or uncovered:
+    if uncovered:
         return 2
-    return exit_code(findings)
+    return report_exit_code(findings, simulation, dryrun)
 
 
 def _cmd_init(args) -> int:
@@ -627,18 +642,18 @@ def _cmd_host(args) -> int:
             name=getattr(args, "name", None),
             reserve_bytes=reserve_bytes,
         )
-        write_host_manifest(output, host)
     else:
         host = load_host(None)
         host.name = getattr(args, "name", None) or (platform.node() or "local-host")
         host.synthetic = False
         if reserve_mib is not None:
             host.reserve_bytes = reserve_bytes
-        if host.reserve_bytes > host.memory_bytes:
-            raise ValueError(
-                f"--reserve-mib {reserve_mib} exceeds host memory ({host.memory_bytes} bytes)"
-            )
-        write_host_manifest(output, host)
+    if host.reserve_bytes > host.memory_bytes:
+        raise ValueError(
+            f"host reserve ({host.reserve_bytes} bytes) exceeds host memory "
+            f"({host.memory_bytes} bytes)"
+        )
+    write_host_manifest(output, host)
     print(f"Wrote host manifest: {args.out}")
     print(
         f"Host: {host.name} | {host.pcpus} pCPUs | {host.memory_bytes} bytes RAM | "
