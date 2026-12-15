@@ -440,7 +440,14 @@ def _expand_includes(
                 )
                 state.include_limit_reported = True
             continue
-        if not target.is_file():
+        try:
+            target_is_file = target.is_file()
+        except OSError as error:
+            errors.append(
+                f"{location}: cannot inspect include {raw_path!r}: {error}"
+            )
+            continue
+        if not target_is_file:
             errors.append(f"{location}: include file not found: {raw_path!r}")
             continue
         try:
