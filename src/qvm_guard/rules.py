@@ -2079,17 +2079,22 @@ def rule_missing_images(system: HypervisorSystem) -> list[Finding]:
                             fix="Point load at an image inside the staging root.",
                             related=[(source, line)],
                         )
-                    elif not resolved.is_file():
-                        finding = _make_finding(
-                            "QVM013",
-                            "warning",
-                            f"{vm.name}: guest image {path_text!r} does not exist as a file under {root}.",
-                            file=source,
-                            line=line,
-                            vm=vm.name,
-                            fix="Point load at an existing image or stage the image before boot.",
-                            related=[(source, line)],
-                        )
+                    else:
+                        try:
+                            is_file = resolved.is_file()
+                        except OSError:
+                            is_file = False
+                        if not is_file:
+                            finding = _make_finding(
+                                "QVM013",
+                                "warning",
+                                f"{vm.name}: guest image {path_text!r} does not exist as a file under {root}.",
+                                file=source,
+                                line=line,
+                                vm=vm.name,
+                                fix="Point load at an existing image or stage the image before boot.",
+                                related=[(source, line)],
+                            )
             if finding is not None:
                 findings.append(finding)
     return findings
