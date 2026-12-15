@@ -161,7 +161,7 @@ footer { margin-top:32px; color:var(--muted); font-size:12px; border-top:1px sol
   <div id="editor-drawer" class="drawer hidden">
     <div class="drawer-head">
       <div><b>Paste / edit .qvmconf</b>
-        <span class="muted small">Live browser lint mirror · nothing leaves this page. The CLI runs the full 31-rule engine.</span>
+        <span class="muted small">Live browser lint mirror · nothing leaves this page. Mirrors 30 of 31 rules in the CLI (QVM013 image checks need filesystem access).</span>
       </div>
       <button id="close-editor">Close</button>
     </div>
@@ -255,9 +255,10 @@ footer { margin-top:32px; color:var(--muted); font-size:12px; border-top:1px sol
     Global fixed-priority preemptive vCPU model with affinity, QNX-style round-robin
     (4 ms timeslice for equal priorities; explicit <span class="mono">sched ... f</span> is FIFO),
     and QNX APS sliding-window budgets with work-conserving free-time borrowing.
-    It excludes hardware interrupts, host service threads, cache effects, context-switch cost, and the guest scheduler.
-    Use it to compare placements, not as a QNX timing guarantee. Browser lint mirrors the core QVM Guard rules;
-    use the Python CLI or <span class="mono">qvm-guard studio</span> for SARIF, Sporadic Server, analytical WCRT, QNX host introspection, and the full 31-rule catalog.
+    It excludes hardware interrupts, host service threads, cache effects, context-switch cost (unless modeled by the CLI), and the guest scheduler.
+    Use it to compare placements, not as a QNX timing guarantee. Browser lint mirrors 30 of the 31 QVM Guard rules
+    (QVM013 guest-image existence needs a filesystem root and is CLI-only); use the Python CLI or
+    <span class="mono">qvm-guard studio</span> for SARIF, Sporadic Server budgets, analytical WCRT, QNX host introspection, and the full 31-rule catalog.
   </footer>
 </div>
 
@@ -513,8 +514,12 @@ vdev virtio-blk
     "shmem", "timer8254", "virtio-blk", "virtio-console", "virtio-gpu", "virtio-input",
     "virtio-net", "virtio-rng", "virtio-scsi", "virtio-serial", "virtio-sound",
   ]);
-  const X86_ONLY_VDEVS = new Set(["8259", "ioapic", "hpet", "mc146818", "pckeyboard"]);
+  const X86_ONLY_VDEVS = new Set(["8259", "ioapic", "hpet", "mc146818", "pckeyboard", "timer8254"]);
   const ARM_ONLY_VDEVS = new Set(["gic", "pl011"]);
+  const X86_IO_PORT_VDEVS = new Set(["8259", "ser8250", "timer8254", "mc146818", "pckeyboard"]);
+  const SHADOWABLE_OPTIONS = new Set([
+    "sched", "loc", "intr", "hostdev", "peer", "cluster", "runmask", "partition", "cmdline",
+  ]);
   const TOP_OPTIONS = new Set([
     "system", "ram", "rom", "reserve", "load", "initrd", "cmdline", "cpu", "vdev",
     "pass", "set", "user", "logger", "dryrun", "dump", "generate", "suppress",
@@ -548,14 +553,23 @@ vdev virtio-blk
     const text = String(token).trim();
     if (!text) throw new Error("empty number");
     const lower = text.toLowerCase();
-    if (lower.startsWith("0x")) return parseInt(text.slice(2), 16);
-    if (lower.startsWith("0d")) return parseInt(text.slice(2), 10);
-    const suffix = lower.match(/^([0-9]+)([kmg])$/);
-    if (suffix) {
-      const unit = { k: 1024, m: 1024 ** 2, g: 1024 ** 3 }[suffix[2]];
-      return parseInt(suffix[1], 10) * unit;
+    let value;
+    let match;
+    if ((match = /^0x([0-9a-f]+)$/.exec(lower))) {
+      value = parseInt(match[1], 16);
+    } else if ((match = /^0d([0-9]+)$/.exec(lower))) {
+      value = parseInt(match[1], 10);
+    } else if ((match = /^([0-9]+)([kmg])$/.exec(lower))) {
+      const unit = { k: 1024, m: 1024 ** 2, g: 1024 ** 3 }[match[2]];
+      value = parseInt(match[1], 10) * unit;
+    } else {
+      const base = defaultBase === 16 ? 16 : 10;
+      const pattern = base === 16 ? /^[0-9a-f]+$/ : /^[0-9]+$/;
+      if (!pattern.test(lower)) throw new Error("invalid number: " + token);
+      value = parseInt(lower, base);
     }
-    return parseInt(text, defaultBase);
+    if (!Number.isSafeInteger(value) || value < 0) throw new Error("invalid number: " + token);
+    return value;
   }
   const parseInt10 = (token) => parseNumber(token, 10);
   const parseAddress = (token) => parseNumber(token, 16);
@@ -653,7 +667,7 @@ vdev virtio-blk
         rulesPart = rest.slice(0, sep);
         reason = rest.slice(sep + 2).trim() || "no reason given";
       }
-      const rules = [...new Set((rulesPart.match(/QVM\d{3}|all/gi) || []).map((r) => r.toUpperCase()))];
+      const rules = [...new Set((rulesPart.match(/\bQVM\d{3}\b|\ball\b/gi) || []).map((r) => r.toUpperCase()))];
       if (!rules.length) continue;
       let targetLine = i + 1;
       if (!lines[i].slice(0, col).trim()) {
@@ -775,72 +789,104 @@ vdev virtio-blk
   function parseSched(args) {
     if (!args.length) return { priority: null, policy: null, raw: null };
     const raw = args.join(" ");
+    const flat = args.flatMap((part) => String(part).split(",")).map((tok) => tok.trim()).filter(Boolean);
+    const numbers = [];
     let policy = null;
-    if (args.length >= 5) policy = "s";
-    let first = args[0];
-    const match = first.match(/^(\d+)([a-zA-Z])?$/);
-    let priority = null;
-    if (match) {
-      priority = parseInt(match[1], 10);
-      if (match[2]) policy = match[2];
-    } else {
-      const digits = first.match(/^(\d+)/);
-      priority = digits ? parseInt(digits[1], 10) : null;
+    let invalid = false;
+    for (const token of flat) {
+      let match;
+      if ((match = /^(\d+)([rfos])$/i.exec(token))) {
+        numbers.push(Number(match[1]));
+        policy = match[2].toLowerCase();
+      } else if ((match = /^(?:0d)?(\d+)$/i.exec(token))) {
+        numbers.push(Number(match[1]));
+      } else if (/^[rfos]$/i.test(token)) {
+        policy = token.toLowerCase();
+      } else {
+        invalid = true;
+      }
     }
-    if (args.length >= 2 && ["r", "f", "o", "s"].includes(args[1])) policy = args[1];
+    if (numbers.some((n) => !Number.isSafeInteger(n))) invalid = true;
+    if (numbers.length >= 5) policy = "s";
+    const priority = invalid || !numbers.length ? null : numbers[0];
     return { priority, policy, raw };
   }
 
   function parseVdevLoc(raw) {
     if (!raw) return { loc: null, raw: null };
     if (raw.startsWith("pci:") || raw === "apic" || raw === "gic") return { loc: null, raw };
+    let text = raw;
+    if (text.startsWith("mem:")) text = text.slice(4);
+    else if (text.startsWith("io:")) text = text.slice(3);
     try {
-      if (raw.includes(",")) {
-        const range = parseRange(raw);
-        if (range.start === null) return { loc: null, raw };
+      if (text.includes(",")) {
+        const range = parseRange(text);
+        if (range.start === null || range.length <= 0) return { loc: null, raw };
         return { loc: [range.start, range.length], raw };
       }
-      return { loc: [parseAddress(raw), 0], raw };
+      return { loc: [parseAddress(text), 0], raw };
     } catch (_) {
       return { loc: null, raw };
     }
   }
 
+  function normalizeBdf(bdf) {
+    const text = String(bdf).trim().toLowerCase();
+    const dot = text.lastIndexOf(".");
+    if (dot < 0) return null;
+    const fnText = text.slice(dot + 1);
+    const left = text.slice(0, dot).split(":");
+    if (left.length < 2 || left.length > 3) return null;
+    if (!/^[0-9a-f]+$/.test(fnText) || left.some((part) => !/^[0-9a-f]+$/.test(part))) return null;
+    const fn = parseInt(fnText, 16);
+    const dev = parseInt(left[left.length - 1], 16);
+    const bus = parseInt(left[left.length - 2], 16);
+    const domain = left.length === 3 ? parseInt(left[0], 16) : 0;
+    if (![domain, bus, dev, fn].every((v) => Number.isSafeInteger(v))) return null;
+    return `${domain.toString(16)}:${bus.toString(16).padStart(2, "0")}:${dev.toString(16).padStart(2, "0")}.${fn.toString(16)}`;
+  }
+
   function parsePassLoc(raw) {
     const equalIndex = raw.indexOf("=");
-    const guestRaw = (equalIndex >= 0 ? raw.slice(0, equalIndex) : raw).trim();
-    const hostRaw = equalIndex >= 0 ? raw.slice(equalIndex + 1).trim() : null;
-    const guest = guestRaw.trim();
+    const guest = (equalIndex >= 0 ? raw.slice(0, equalIndex) : raw).trim();
+    let hostRaw = equalIndex >= 0 ? raw.slice(equalIndex + 1).trim() : null;
+    const hadHost = hostRaw !== null;
+    if (hostRaw && !hostRaw.startsWith("pci:")) hostRaw = hostRaw.split(",")[0].trim();
     if (guest.startsWith("pci:")) {
-      const guestBdf = guest.slice(4).trim();
-      let hostBdf = guestBdf;
-      if (hostRaw) hostBdf = hostRaw.startsWith("pci:") ? hostRaw.slice(4).trim() : hostRaw;
-      return { kind: "pci", raw, guestStart: null, length: null, hostStart: null, guestBdf, hostBdf };
+      const guestBdfRaw = guest.slice(4).trim();
+      let hostBdfRaw = guestBdfRaw;
+      if (hostRaw) hostBdfRaw = hostRaw.startsWith("pci:") ? hostRaw.slice(4).trim() : hostRaw;
+      const guestBdf = normalizeBdf(guestBdfRaw) || guestBdfRaw.toLowerCase();
+      const hostBdf = normalizeBdf(hostBdfRaw) || hostBdfRaw.toLowerCase();
+      return { kind: "pci", raw, guestStart: null, length: null, hostStart: null, guestBdf, hostBdf, hasHost: hadHost };
+    }
+    if (hostRaw !== null) {
+      if (hostRaw.startsWith("mem:")) hostRaw = hostRaw.slice(4);
+      else if (hostRaw.startsWith("io:")) hostRaw = hostRaw.slice(3);
+      else if (hostRaw.startsWith("devid:")) hostRaw = hostRaw.slice(6);
     }
     let kind = "mem", body = guest;
     if (guest.startsWith("mem:")) body = guest.slice(4);
     else if (guest.startsWith("io:")) { kind = "io"; body = guest.slice(3); }
+    else if (guest.startsWith("devid:")) { kind = "devid"; body = guest.slice(6); }
     const parts = body.split(",").map((part) => part.trim());
     let guestStart = null, length = null, hostStart = null;
     if (parts.length) guestStart = parseNumberOrNull(parts[0], 16);
     if (parts.length >= 2) length = parseNumberOrNull(parts[1], 10);
-    if (kind === "io" && length === null && guestStart !== null) length = 1;
-    if (hostRaw) {
-      let hostValue = hostRaw;
-      if (hostValue.startsWith("mem:") || hostValue.startsWith("io:")) hostValue = hostValue.slice(4);
-      hostStart = parseNumberOrNull(hostValue, 16);
-    }
-    return { kind, raw, guestStart, length, hostStart };
+    if ((kind === "io" || kind === "devid") && length === null && guestStart !== null) length = 1;
+    if (hostRaw !== null) hostStart = parseNumberOrNull(hostRaw, 16);
+    return { kind, raw, guestStart, length, hostStart, hasHost: hadHost };
   }
 
   function parsePassIntr(raw) {
     const eq = raw.indexOf("=");
     let guest = (eq >= 0 ? raw.slice(0, eq) : raw).trim();
-    const hostPart = eq >= 0 ? raw.slice(eq + 1).trim() : null;
+    let hostPart = eq >= 0 ? raw.slice(eq + 1).trim() : null;
     if (guest.includes(",")) guest = guest.split(",", 1)[0].trim();
+    if (hostPart !== null) hostPart = hostPart.split(",")[0].trim();
     let hostVector = null;
-    if (hostPart !== null) hostVector = parseNumberOrNull(hostPart, 10);
-    return { guest: guest || null, hostVector };
+    if (hostPart !== null && hostPart !== "") hostVector = parseNumberOrNull(hostPart, 10);
+    return { guest: guest || null, hostVector, hasHost: hostPart !== null };
   }
 
   function buildModel(files, host) {
@@ -883,7 +929,7 @@ vdev virtio-blk
           let token = d.args[0];
           if (d.option === "reserve" && d.args[0] === "loc" && d.args.length >= 2) token = d.args[1];
           const range = parseRangeSafe(token);
-          if (!range) { vm.issues.push({ message: `invalid ${d.option} value '${d.args.join(" ")}'`, file: d.file, line: d.line }); continue; }
+          if (!range || range.length <= 0) { vm.issues.push({ message: `invalid ${d.option} value '${d.args.join(" ")}'`, file: d.file, line: d.line }); continue; }
           vm.memory.push({ kind: d.option, start: range.start, length: range.length, file: d.file, line: d.line });
         } else if (d.option === "load") {
           if (d.args.length) vm.loads.push({ path: d.args[0], file: d.file, line: d.line });
@@ -914,11 +960,14 @@ vdev virtio-blk
       for (const d of subs) {
         if (d.option === "cluster") {
           for (const token of d.args) for (const part of token.split(",")) if (part.trim()) vcpu.clusters.push(part.trim());
+          vcpu.subLines.cluster = d.line;
         } else if (d.option === "runmask") {
           const raw = d.args.join(" ");
           try {
-            vcpu.runmask = raw.split(",").map((p) => parseInt10(p.trim())).filter((v) => !Number.isNaN(v));
-            if (vcpu.runmask.length === 0) vm.issues.push({ message: `invalid runmask value '${raw}'`, file: d.file, line: d.line });
+            const parts = raw.split(",").map((p) => p.trim());
+            if (!raw.trim() || parts.some((p) => p === "")) throw new Error("invalid runmask");
+            vcpu.runmask = parts.map((p) => parseInt10(p));
+            if (vcpu.runmask.length === 0) throw new Error("invalid runmask");
           } catch (_) {
             vcpu.runmask = [];
             vm.issues.push({ message: `invalid runmask value '${raw}'`, file: d.file, line: d.line });
@@ -987,26 +1036,62 @@ vdev virtio-blk
         blobType: null, spec: null, loc: null, locations: [], intr: null, hostVector: null,
         intrs: [], devid: null, sched: null, name: null, source: main.file, line: main.line,
       };
+      const recordPassLoc = (loc, file, line) => {
+        pass.loc = loc;
+        pass.locations.push(loc);
+        if (loc.kind === "mem" || loc.kind === "io") {
+          if (loc.guestStart === null || loc.length === null || (loc.hasHost && loc.hostStart === null)) {
+            vm.issues.push({ message: `invalid pass loc value '${loc.raw}'`, file, line });
+          }
+        } else if (loc.kind === "devid") {
+          if (loc.guestStart === null || loc.length === null || (loc.hasHost && loc.hostStart === null)) {
+            vm.issues.push({ message: `invalid pass loc value '${loc.raw}'`, file, line });
+          }
+        }
+      };
+      const recordPassIntr = (intr, file, line) => {
+        pass.intr = intr.guest;
+        pass.hostVector = intr.hostVector;
+        pass.intrs.push(intr);
+        if (intr.guest === null || (intr.hasHost && intr.hostVector === null)) {
+          vm.issues.push({ message: `invalid pass intr value '${intr.raw || (intr.guest || "")}'`, file, line });
+        }
+      };
       const args = [...main.args];
       if (args.length && ["acpi", "fdt", "guest", "initrd", "data", "raw"].includes(args[0])) pass.blobType = args.shift();
       while (args.length) {
         const option = args.shift();
-        if (option === "loc" && args.length) { const loc = parsePassLoc(args.shift()); pass.loc = loc; pass.locations.push(loc); }
-        else if (option === "intr" && args.length) { const intr = parsePassIntr(args.shift()); pass.intr = intr.guest; pass.hostVector = intr.hostVector; pass.intrs.push(intr); }
+        if (option === "loc" && args.length) recordPassLoc(parsePassLoc(args.shift()), main.file, main.line);
+        else if (option === "intr" && args.length) {
+          const rawIntr = args.shift();
+          const intr = parsePassIntr(rawIntr);
+          intr.raw = rawIntr;
+          recordPassIntr(intr, main.file, main.line);
+        }
         else if (option === "devid" && args.length) pass.devid = args.shift();
         else if (option === "sched" && args.length) pass.sched = parseNumberOrNull(args.shift(), 10);
         else if (option === "name" && args.length) pass.name = args.shift();
         else if (pass.spec === null) pass.spec = option;
       }
       for (const d of subs) {
-        if (d.option === "loc" && d.args.length) { const loc = parsePassLoc(d.args.join(" ")); pass.loc = loc; pass.locations.push(loc); }
-        else if (d.option === "intr" && d.args.length) { const intr = parsePassIntr(d.args.join(" ")); pass.intr = intr.guest; pass.hostVector = intr.hostVector; pass.intrs.push(intr); }
+        if (d.option === "loc" && d.args.length) recordPassLoc(parsePassLoc(d.args.join(" ")), d.file, d.line);
+        else if (d.option === "intr" && d.args.length) {
+          const rawIntr = d.args.join(" ");
+          const intr = parsePassIntr(rawIntr);
+          intr.raw = rawIntr;
+          recordPassIntr(intr, d.file, d.line);
+        }
         else if (d.option === "devid" && d.args.length) pass.devid = d.args.join(" ");
         else if (d.option === "sched" && d.args.length) pass.sched = parseNumberOrNull(d.args[0], 10);
         else if (d.option === "name" && d.args.length) pass.name = d.args[0];
       }
       if (pass.spec && pass.loc === null && /^(mem:|io:|pci:|devid:)/.test(pass.spec)) {
-        pass.loc = parsePassLoc(pass.spec); pass.locations.push(pass.loc);
+        recordPassLoc(parsePassLoc(pass.spec), main.file, main.line);
+      }
+      if (pass.devid && !pass.locations.some((loc) => loc.kind === "devid")) {
+        const rawDevid = String(pass.devid).trim();
+        const spec = rawDevid.startsWith("devid:") || rawDevid.includes("=") ? rawDevid : "devid:" + rawDevid;
+        recordPassLoc(parsePassLoc(spec), main.file, main.line);
       }
       vm.passes.push(pass);
     }
@@ -1069,7 +1154,16 @@ vdev virtio-blk
       }
       for (const vcpu of vm.vcpus) {
         for (const cluster of vcpu.clusters) {
-          if (!host.clusters[cluster]) add("QVM005", "error", `${vm.name}/vCPU${vcpu.index}: cluster '${cluster}' is not defined in the host manifest.`, vcpu.file, vcpu.line, vm.name, "Use a cluster defined in host.json or add the cluster to the manifest.");
+          const clusterPcpus = host.clusters[cluster];
+          if (!clusterPcpus) {
+            add("QVM005", "error", `${vm.name}/vCPU${vcpu.index}: cluster '${cluster}' is not defined in the host manifest.`, vcpu.file, vcpu.line, vm.name, "Use a cluster defined in host.json or add the cluster to the manifest.");
+          } else {
+            for (const pcpu of clusterPcpus) {
+              if (!Number.isSafeInteger(pcpu) || pcpu < 0 || pcpu >= host.pcpus) {
+                add("QVM005", "error", `${vm.name}/vCPU${vcpu.index}: cluster '${cluster}' contains pCPU ${pcpu}, outside 0..${host.pcpus - 1}.`, vcpu.file, vcpu.line, vm.name, "Fix the cluster pCPU list in host.json.");
+              }
+            }
+          }
         }
         if (vcpu.runmask) for (const pcpu of vcpu.runmask) {
           if (pcpu < 0 || pcpu >= host.pcpus) add("QVM005", "error", `${vm.name}/vCPU${vcpu.index}: runmask pCPU ${pcpu} is outside 0..${host.pcpus - 1}.`, vcpu.file, vcpu.line, vm.name, "Use a pCPU number that exists on the host.");
@@ -1078,24 +1172,33 @@ vdev virtio-blk
           add("QVM006", "error", `${vm.name}/vCPU${vcpu.index}: invalid scheduling priority '${vcpu.schedRaw}'; expected 1..255.`, vcpu.file, vcpu.line, vm.name, "Use a QNX thread priority between 1 and 255.");
         }
       }
-      // QVM007 guest memory overlap
+      // QVM007 guest memory overlap (compare against all still-open regions, not just adjacent ones)
       const regions = vm.memory.filter((m) => m.resolvedStart !== null).sort((a, b) => a.resolvedStart - b.resolvedStart || a.length - b.length);
-      for (let i = 1; i < regions.length; i++) {
-        const prev = regions[i - 1], cur = regions[i];
-        if (cur.resolvedStart < prev.resolvedStart + prev.length) {
-          add("QVM007", "error", `${vm.name}: ${cur.kind} ${hex(cur.resolvedStart)}-${hex(cur.resolvedStart + cur.length - 1)} overlaps ${prev.kind} ${hex(prev.resolvedStart)}-${hex(prev.resolvedStart + prev.length - 1)}.`, cur.file, cur.line, vm.name, "Move one of the regions so the guest-physical ranges do not overlap.");
+      for (let i = 0; i < regions.length; i++) {
+        const cur = regions[i];
+        const curEnd = cur.resolvedStart + cur.length;
+        for (let j = 0; j < i; j++) {
+          const prev = regions[j];
+          const prevEnd = prev.resolvedStart + prev.length;
+          if (cur.resolvedStart < prevEnd && prev.resolvedStart < curEnd) {
+            add("QVM007", "error", `${vm.name}: ${cur.kind} ${hex(cur.resolvedStart)}-${hex(curEnd - 1)} overlaps ${prev.kind} ${hex(prev.resolvedStart)}-${hex(prevEnd - 1)}.`, cur.file, cur.line, vm.name, "Move one of the regions so the guest-physical ranges do not overlap.");
+          }
         }
       }
-      // QVM011 vdev loc overlap
+      // QVM011 vdev loc overlap; point locs occupy a single byte [start, start + 1)
       const vdevLocs = vm.vdevs.filter((v) => v.loc !== null).sort((a, b) => a.loc[0] - b.loc[0]);
-      for (let i = 1; i < vdevLocs.length; i++) {
-        const prev = vdevLocs[i - 1], cur = vdevLocs[i];
-        const [ps, pl] = prev.loc, [cs, cl] = cur.loc;
-        let overlap = false;
-        if (pl === 0) overlap = ps === cs;
-        else if (cl === 0) overlap = cs < ps + pl;
-        else overlap = cs < ps + pl;
-        if (overlap) add("QVM011", "error", `${vm.name}: vdev ${cur.displayName} loc ${locLabel(cur.loc)} overlaps ${prev.displayName} loc ${locLabel(prev.loc)}.`, cur.source, cur.line, vm.name, "Move one vdev to a free MMIO address.");
+      for (let i = 0; i < vdevLocs.length; i++) {
+        const cur = vdevLocs[i];
+        const [cs, cl] = cur.loc;
+        const curEnd = cs + Math.max(cl, 1);
+        for (let j = 0; j < i; j++) {
+          const prev = vdevLocs[j];
+          const [ps, pl] = prev.loc;
+          const prevEnd = ps + Math.max(pl, 1);
+          if (cs < prevEnd && ps < curEnd) {
+            add("QVM011", "error", `${vm.name}: vdev ${cur.displayName} loc ${locLabel(cur.loc)} overlaps ${prev.displayName} loc ${locLabel(prev.loc)}.`, cur.source, cur.line, vm.name, "Move one vdev to a free MMIO address.");
+          }
+        }
       }
       // QVM014 duplicate vdev name & QVM015 unknown type & QVM020 duplicate name
       const nameCounts = new Map();
@@ -1115,9 +1218,62 @@ vdev virtio-blk
       for (const vdev of vm.vdevs) { knownControllers.add(vdev.type); if (vdev.name) knownControllers.add(vdev.name); }
       for (const vdev of vm.vdevs) {
         if (!vdev.intr) continue;
-        const controller = vdev.intr.includes(":") ? vdev.intr.split(":", 1)[0] : vdev.intr;
+        const controller = (vdev.intr.includes(":") ? vdev.intr.split(":", 1)[0] : vdev.intr).trim();
         if (controller && !["apic", "gic"].includes(controller) && !knownControllers.has(controller)) {
           add("QVM012", "error", `${vm.name}: vdev ${vdev.displayName} interrupt '${vdev.intr}' references unknown controller '${controller}'.`, vdev.source, vdev.line, vm.name, "Define the interrupt controller vdev or use apic/gic.");
+        }
+      }
+      // QVM022 repeated (shadowed) options in the same context
+      const shadowSeen = new Map();
+      for (const d of vm.directives) {
+        if (!SHADOWABLE_OPTIONS.has(d.option)) continue;
+        if (d.context.length && d.context[d.context.length - 1].kind === "pass" && (d.option === "loc" || d.option === "intr")) continue;
+        const contextKey = JSON.stringify(d.context.map((c) => [c.kind, c.name]));
+        if (!shadowSeen.has(contextKey)) shadowSeen.set(contextKey, new Map());
+        const perContext = shadowSeen.get(contextKey);
+        const previousLine = perContext.get(d.option);
+        if (previousLine !== undefined) {
+          const message = d.option === "cluster"
+            ? `${vm.name}: option 'cluster' is repeated in the same context; QVM Guard unions the clusters listed at lines ${previousLine} and ${d.line}. Confirm this is the intended set.`
+            : `${vm.name}: option '${d.option}' is repeated in the same context; QVM Guard assumes the last value at line ${d.line} wins, shadowing line ${previousLine}. Confirm this is the intended value.`;
+          add("QVM022", "warning", message, d.file, d.line, vm.name, "Remove the shadowed option or put it in a different context.");
+        }
+        perContext.set(d.option, d.line);
+      }
+      // QVM023 forward interrupt controller reference (declaration order, not per-file line numbers)
+      const controllerDeclarations = new Map();
+      vm.vdevs.forEach((vdev, index) => {
+        for (const key of [vdev.type, vdev.name]) {
+          if (!key) continue;
+          if (!controllerDeclarations.has(key)) controllerDeclarations.set(key, []);
+          controllerDeclarations.get(key).push(index);
+        }
+      });
+      vm.vdevs.forEach((vdev, index) => {
+        if (!vdev.intr) return;
+        const controller = (vdev.intr.includes(":") ? vdev.intr.split(":", 1)[0] : vdev.intr).trim();
+        if (!controller || ["apic", "gic"].includes(controller)) return;
+        const decl = controllerDeclarations.get(controller);
+        if (decl && decl.length && decl.every((declIndex) => declIndex > index)) {
+          add("QVM023", "error", `${vm.name}: vdev ${vdev.displayName} references controller '${controller}' before it is declared. Declare the controller first to avoid a forward reference that may not resolve the way the config implies.`, vdev.source, vdev.line, vm.name, `Move the '${controller}' vdev above ${vdev.displayName}.`);
+        }
+      });
+      // QVM024 / QVM025 architecture-specific vdev mismatch
+      if (host.arch === "aarch64") {
+        for (const vdev of vm.vdevs) {
+          if (X86_ONLY_VDEVS.has(vdev.type)) add("QVM024", "error", `${vm.name}: vdev '${vdev.type}' is x86-only, but the host architecture is aarch64.`, vdev.source, vdev.line, vm.name, "Use an ARM vdev (for example gic or pl011) or target an x86_64 host.");
+        }
+      } else if (host.arch === "x86_64") {
+        for (const vdev of vm.vdevs) {
+          if (ARM_ONLY_VDEVS.has(vdev.type)) add("QVM025", "error", `${vm.name}: vdev '${vdev.type}' is ARM-only, but the host architecture is x86_64.`, vdev.source, vdev.line, vm.name, "Use an x86 vdev (for example ioapic or hpet) or target an aarch64 host.");
+        }
+      }
+      // QVM026 unresolved textual substitutions
+      for (const d of vm.directives) {
+        for (const arg of d.args) {
+          if (["$env{", "$asinfo_start{", "$asinfo_length{"].some((marker) => String(arg).includes(marker))) {
+            add("QVM026", "warning", `${vm.name}: unresolved substitution '${arg}' in option '${d.option}'.`, d.file, d.line, vm.name, "Set the environment variable or add the value to host.json's asinfo map.");
+          }
         }
       }
       // QVM018 hostdev unknown
@@ -1140,10 +1296,14 @@ vdev virtio-blk
       if (vm.defaultCpu) add("QVM016", "info", `${vm.name}: no 'cpu' entries; qvm creates one default vCPU.`, vm.source, null, vm.name, null);
     }
 
-    // System-level QVM003 vCPU overcommit
+    // System-level QVM003 vCPU overcommit and QVM017 floating vCPUs
     const totalVcpus = model.vms.reduce((sum, vm) => sum + vm.vcpus.length, 0);
     if (totalVcpus > host.pcpus) {
       add("QVM003", "warning", `${totalVcpus} vCPUs are configured for ${host.pcpus} host pCPUs; the host scheduler will have to preempt vCPU threads.`, null, null, null, "Reduce vCPU counts or add host CPUs.");
+    }
+    const floatingVcpus = model.vms.reduce((sum, vm) => sum + vm.vcpus.filter((vcpu) => !vcpuPinned(vcpu)).length, 0);
+    if (floatingVcpus > host.pcpus) {
+      add("QVM017", "warning", `${floatingVcpus} floating vCPUs can run on any of ${host.pcpus} pCPUs; the host scheduler will preempt and migrate them.`, null, null, null, "Pin latency-sensitive vCPUs to clusters or runmasks.");
     }
 
     // QVM004 shared pCPU
@@ -1169,25 +1329,31 @@ vdev virtio-blk
       if (safety.length && best.length) {
         const safetyPrios = new Set(safety.map((e) => e.vcpu.priority));
         const bestPrios = new Set(best.map((e) => e.vcpu.priority));
-        if (safetyPrios.has(null) || safetyPrios.has(undefined)) {
+        const safetyKnown = [...safetyPrios].filter((p) => p !== null && p !== undefined);
+        const bestKnown = [...bestPrios].filter((p) => p !== null && p !== undefined);
+        const knownAtOrAbove = bestKnown.some((bestP) => safetyKnown.some((safeP) => bestP >= safeP));
+        if (knownAtOrAbove) {
+          severity = "critical";
+          reason = "Best-effort vCPUs are at or above the safety vCPU's priority and can starve it.";
+        } else if (safetyPrios.has(null) || safetyPrios.has(undefined)) {
           severity = "warning";
           reason = "A safety vCPU has no explicit 'sched' priority; verify qvm's default against the best-effort priorities.";
         } else if (bestPrios.has(null) || bestPrios.has(undefined)) {
           severity = "warning";
           reason = "A best-effort vCPU has no explicit 'sched' priority; verify qvm's default against the safety vCPU.";
         } else {
-          const atOrAbove = [...bestPrios].some((bestP) => [...safetyPrios].some((safeP) => bestP >= safeP));
-          severity = atOrAbove ? "critical" : "warning";
-          reason = atOrAbove
-            ? "Best-effort vCPUs are at or above the safety vCPU's priority and can starve it."
-            : "Safety is above the best-effort vCPUs, but sharing a pCPU can still add interference; isolation is safer.";
+          severity = "warning";
+          reason = "Safety is above the best-effort vCPUs, but sharing a pCPU can still add interference; isolation is safer.";
         }
       } else if (safety.length && !best.length) {
         const prios = new Set(safety.map((e) => e.vcpu.priority));
-        if (prios.has(null) || prios.has(undefined)) {
+        const knownPrios = [...prios].filter((p) => p !== null && p !== undefined);
+        if (knownPrios.length > 1) {
+          severity = "critical"; reason = "Multiple safety vCPUs share one pCPU; verify their deadlines.";
+        } else if (prios.has(null) || prios.has(undefined)) {
           severity = "warning"; reason = "A safety vCPU has no explicit 'sched' priority; verify its deadline.";
         } else {
-          severity = prios.size > 1 ? "critical" : "warning";
+          severity = "warning";
           reason = "Multiple safety vCPUs share one pCPU; verify their deadlines.";
         }
       } else if (hasCriticality) {
@@ -1244,12 +1410,12 @@ vdev virtio-blk
     }
 
     // QVM009 / QVM010 pass-through resources
-    const passRanges = { mem: [], io: [] };
+    const passRanges = { mem: [], io: [], devid: [] };
     const pciOwners = new Map(), intrOwners = new Map();
     for (const vm of model.vms) for (const pass of vm.passes) {
       for (const loc of pass.locations) {
-        if ((loc.kind === "mem" || loc.kind === "io") && loc.length !== null) {
-          const start = loc.hostStart !== null ? loc.hostStart : loc.guestStart;
+        if ((loc.kind === "mem" || loc.kind === "io" || loc.kind === "devid") && loc.length !== null) {
+          const start = loc.hostStart !== null && loc.hostStart !== undefined ? loc.hostStart : loc.guestStart;
           if (start !== null) passRanges[loc.kind].push({ vm, pass, start, end: start + loc.length });
         }
         if (loc.kind === "pci") {
@@ -1263,10 +1429,14 @@ vdev virtio-blk
         intrOwners.get(intr.hostVector).push({ vm, pass });
       }
     }
-    for (const kind of ["mem", "io"]) {
+    const passRangeMeta = {
+      mem: { label: "Host physical range", resource: "host physical memory" },
+      io: { label: "Host I/O port range", resource: "host I/O ports" },
+      devid: { label: "Host Device ID range", resource: "host Device ID range" },
+    };
+    for (const kind of ["mem", "io", "devid"]) {
       const items = passRanges[kind];
-      const label = kind === "mem" ? "Host physical range" : "Host I/O port range";
-      const resource = kind === "mem" ? "host physical memory" : "host I/O ports";
+      const { label, resource } = passRangeMeta[kind];
       for (let i = 0; i < items.length; i++) for (let j = i + 1; j < items.length; j++) {
         const a = items[i], b = items[j];
         if (!(a.start < b.end && b.start < a.end)) continue;
@@ -1321,7 +1491,7 @@ vdev virtio-blk
       for (const vdev of vm.vdevs) {
         if (!vdev.loc) continue;
         const start = vdev.loc[0], end = start + Math.max(vdev.loc[1], 1);
-        if (vdev.type === "8259" && start < 0x1000) continue;
+        if (host.arch === "x86_64" && X86_IO_PORT_VDEVS.has(vdev.type) && start < 0x10000) continue;
         for (const region of memory) {
           const rStart = region.resolvedStart, rEnd = rStart + region.length;
           if (rangeOverlap(start, end, rStart, rEnd)) {
@@ -1335,7 +1505,8 @@ vdev virtio-blk
         for (const region of memory) {
           const rStart = region.resolvedStart, rEnd = rStart + region.length;
           if (rangeOverlap(start, end, rStart, rEnd)) {
-            add("QVM029", "error", `${vm.name}: pass loc mem:${loc.raw} maps into guest ${region.kind} ${hex(rStart)}-${hex(rEnd - 1)}.`, pass.source, pass.line, vm.name, "Pass a host range that does not overlap guest RAM/ROM.");
+            const locText = loc.raw.startsWith("mem:") ? loc.raw : "mem:" + loc.raw;
+            add("QVM029", "error", `${vm.name}: pass loc ${locText} maps into guest ${region.kind} ${hex(rStart)}-${hex(rEnd - 1)}.`, pass.source, pass.line, vm.name, "Pass a host range that does not overlap guest RAM/ROM.");
           }
         }
       }
@@ -1353,6 +1524,7 @@ vdev virtio-blk
       if (vdev.type === "virtio-net" && vdev.name) endpoints.set(`/dev/qvm/${vm.name}/${vdev.name}`, { vm, vdev });
     }
     const hostPeerUsers = new Map();
+    const crossCriticalitySeen = new Set();
     for (const vm of model.vms) for (const vdev of vm.vdevs) {
       if (vdev.type !== "virtio-net" || !vdev.peer) continue;
       const peer = vdev.peer.trim();
@@ -1366,22 +1538,34 @@ vdev virtio-blk
         add("QVM031", "error", `${vm.name}: virtio-net vdev ${vdev.displayName} has peer '${peer}', which does not resolve to a virtio-net vdev with a matching system name and name option.`, vdev.source, vdev.line, vm.name, "Set 'name' on both virtio-net vdevs and point peer at /dev/qvm/<system-name>/<vdev-name>.");
         continue;
       }
-      if (target.vm === vm && target.vdev === vdev) continue;
-      if (vdev.name) {
+      if (target.vm === vm && target.vdev === vdev) {
+        add("QVM031", "error", `${vm.name}: virtio-net vdev ${vdev.displayName} peers to itself (${peer}).`, vdev.source, vdev.line, vm.name, "Peer the vdev to a virtio-net vdev in the other VM.");
+        continue;
+      }
+      if (!vdev.name) {
+        add("QVM031", "error", `${vm.name}: virtio-net vdev ${vdev.displayName} uses a guest-to-guest peer but has no 'name' option, so its own peer endpoint cannot exist.`, vdev.source, vdev.line, vm.name, "Add a unique 'name' to this virtio-net vdev.");
+      } else {
         const sourcePath = `/dev/qvm/${vm.name}/${vdev.name}`;
-        if (target.vdev.peer !== sourcePath) {
+        if ((target.vdev.peer || "").trim() !== sourcePath) {
           add("QVM031", "warning", `${vm.name}: virtio-net peer '${peer}' is one-sided; ${target.vm.name}/${target.vdev.displayName} has '${target.vdev.peer || "no peer"}' instead of '${sourcePath}'. The point-to-point link has only one configured VM endpoint.`, vdev.source, vdev.line, `${vm.name}, ${target.vm.name}`, `Set 'peer ${sourcePath}' on ${target.vm.name}/${target.vdev.displayName}, or point this side at a host vdevpeer.`);
         }
       }
       const srcCrit = criticality[vm.name], tgtCrit = criticality[target.vm.name];
-      if ((srcCrit === "safety" && tgtCrit === "best-effort") || (srcCrit === "best-effort" && tgtCrit === "safety")) {
-        add("QVM031", "warning", `Cross-criticality virtio-net peer between safety VM ${vm.name} and best-effort VM ${target.vm.name} (${vdev.displayName} -> ${target.vdev.displayName}). A compromised best-effort guest can reach the safety VM's network stack.`, vdev.source, vdev.line, `${vm.name}, ${target.vm.name}`, "Terminate the best-effort link at the host, or document the safety case for the guest-to-guest peer.");
+      const crossCriticality = hasCriticality && ((srcCrit === "safety") !== (tgtCrit === "safety"));
+      if (crossCriticality) {
+        const edgeKey = [`${vm.name}/${vdev.displayName}`, `${target.vm.name}/${target.vdev.displayName}`].sort().join("|");
+        if (!crossCriticalitySeen.has(edgeKey)) {
+          crossCriticalitySeen.add(edgeKey);
+          const safetyName = srcCrit === "safety" ? vm.name : target.vm.name;
+          const bestName = srcCrit === "safety" ? target.vm.name : vm.name;
+          add("QVM031", "warning", `Cross-criticality virtio-net peer between safety VM ${safetyName} and best-effort VM ${bestName} (${vdev.displayName} -> ${target.vdev.displayName}). A compromised best-effort guest can reach the safety VM's network stack.`, vdev.source, vdev.line, [safetyName, bestName].sort().join(", "), "Terminate the best-effort link at the host, or document the safety case for the guest-to-guest peer.");
+        }
       }
     }
     for (const [peer, users] of [...hostPeerUsers.entries()].sort()) {
       const vms = [...new Set(users.map((u) => u.vm.name))].sort();
-      if (vms.length > 1) {
-        add("QVM031", "error", `Host peer '${peer}' is referenced by ${vms.length} VMs (${users.map((u) => `${u.vm.name}/${u.vdev.displayName}`).join(", ")}). A vdevpeer is a point-to-point link and cannot connect more than two endpoints.`, users[0].vdev.source, users[0].vdev.line, vms.join(", "), "Give each VM its own /dev/vdevpeers/<name> peer path.");
+      if (users.length > 1) {
+        add("QVM031", "error", `Host peer '${peer}' is referenced by ${users.length} endpoints (${users.map((u) => `${u.vm.name}/${u.vdev.displayName}`).join(", ")}). A vdevpeer is a point-to-point link and cannot connect more than two endpoints.`, users[0].vdev.source, users[0].vdev.line, vms.join(", "), "Give each VM its own /dev/vdevpeers/<name> peer path.");
       }
     }
 
@@ -1422,10 +1606,14 @@ vdev virtio-blk
   // ---------------------------------------------------------------------------
   function _isRr(policy) {
     if (policy === null || policy === undefined) return true;
-    return !String(policy).trim().toLowerCase().startsWith("f");
+    const lower = String(policy).trim().toLowerCase();
+    if (!lower) return true;
+    // FIFO and Sporadic Server are not round-robin timesliced.
+    return !lower.startsWith("f") && !lower.startsWith("s");
   }
 
   function simulate(workloads, pcpus, horizon, apsBudgets = null, apsWindowUs = 1000) {
+    const wkKey = (w) => (w.id !== undefined && w.id !== null ? w.id : `${w.vm}/${w.vcpu}`);
     const jobs = [];
     let jobId = 0;
     for (const w of workloads) {
@@ -1437,10 +1625,11 @@ vdev virtio-blk
         });
       }
     }
-    const apsActive = Boolean(apsBudgets && Object.keys(apsBudgets).length && workloads.some((w) => w.partition && apsBudgets[w.partition]));
+    const hasPartitionBudget = (part) => Boolean(apsBudgets && part && Object.prototype.hasOwnProperty.call(apsBudgets, part));
+    const apsActive = Boolean(apsBudgets && Object.keys(apsBudgets).length && workloads.some((w) => hasPartitionBudget(w.partition)));
     const apsHist = new Map();
     const apsInBudget = (pcpu, part, now) => {
-      if (!apsActive || !part || !apsBudgets[part]) return true;
+      if (!apsActive || !hasPartitionBudget(part)) return true;
       const key = `${pcpu}:${part}`;
       const arr = apsHist.get(key);
       if (!arr) return true;
@@ -1449,7 +1638,7 @@ vdev virtio-blk
       return arr.length < apsBudgets[part];
     };
     const apsRecord = (pcpu, part, now) => {
-      if (!apsActive || !part || !apsBudgets[part]) return;
+      if (!apsActive || !hasPartitionBudget(part)) return;
       const key = `${pcpu}:${part}`;
       let arr = apsHist.get(key);
       if (!arr) { arr = []; apsHist.set(key, arr); }
@@ -1464,9 +1653,21 @@ vdev virtio-blk
         if (j.remaining > 0 && j.completed === null && !j.missed && t >= j.deadline) j.missed = true;
       }
       for (const j of jobs) if (_isRr(j.w.policy) && j.rrUsed >= RR_QUANTUM_US) j.rrUsed = 0;
-      const ready = jobs.filter((j) => j.release <= t && j.remaining > 0 && j.completed === null);
+      // Only admit the oldest unfinished job per vCPU so an overrunning job
+      // cannot be preempted by its own successor.
+      const ready = [];
+      const oldestByWorkload = new Map();
+      for (const j of jobs) {
+        if (j.release <= t && j.remaining > 0 && j.completed === null) {
+          const key = wkKey(j.w);
+          if (!oldestByWorkload.has(key)) {
+            oldestByWorkload.set(key, j);
+            ready.push(j);
+          }
+        }
+      }
       const apsTier = (j) => {
-        if (!apsActive || !j.w.partition || !apsBudgets[j.w.partition]) return 0;
+        if (!apsActive || !hasPartitionBudget(j.w.partition)) return 0;
         return j.w.affinity.some((p) => apsInBudget(p, j.w.partition, t)) ? 0 : 1;
       };
       ready.sort((a, b) => (apsTier(a) - apsTier(b)) || (b.w.prio - a.w.prio) || (a.release - b.release) || (a.id - b.id));
@@ -1478,8 +1679,12 @@ vdev virtio-blk
         const group = ready.filter((job) => apsTier(job) === tier && job.w.prio === priority);
         if (group.some((job) => _isRr(job.w.policy))) {
           group.sort((a, b) => {
-            const aKeep = (_isRr(a.w.policy) && a.rrUsed > 0) ? 0 : 1;
-            const bKeep = (_isRr(b.w.policy) && b.rrUsed > 0) ? 0 : 1;
+            const aFifo = !_isRr(a.w.policy);
+            const bFifo = !_isRr(b.w.policy);
+            if (aFifo !== bFifo) return aFifo ? -1 : 1;
+            if (aFifo && bFifo) return (a.release - b.release) || (a.id - b.id);
+            const aKeep = (a.lastRun === t - 1 && a.rrUsed > 0) ? 0 : 1;
+            const bKeep = (b.lastRun === t - 1 && b.rrUsed > 0) ? 0 : 1;
             return (aKeep - bKeep)
               || ((a.lastRun ?? -1) - (b.lastRun ?? -1))
               || (a.release - b.release)
@@ -1492,17 +1697,10 @@ vdev virtio-blk
         index += group.length;
       }
       const free = new Set(Array.from({ length: pcpus }, (_, i) => i));
-      const busy = new Set();
-      for (const j of ordered) {
-        if (busy.has(j.w.id)) continue;
-        const allowed = j.w.affinity.filter((p) => free.has(p));
-        if (!allowed.length) continue;
-        const candidates = (apsActive && j.w.partition && apsBudgets[j.w.partition])
-          ? (allowed.filter((p) => apsInBudget(p, j.w.partition, t)).length ? allowed.filter((p) => apsInBudget(p, j.w.partition, t)) : allowed)
-          : allowed;
-        const pcpu = (j.lastPcpu !== null && candidates.includes(j.lastPcpu)) ? j.lastPcpu : Math.min(...candidates);
+      const assigned = new Set();
+      const assignJob = (j, pcpu) => {
         free.delete(pcpu);
-        busy.add(j.w.id);
+        assigned.add(wkKey(j.w));
         apsRecord(pcpu, j.w.partition, t);
         j.lastPcpu = pcpu;
         j.lastRun = t;
@@ -1514,6 +1712,22 @@ vdev virtio-blk
         const last = segs[segs.length - 1];
         if (last && last.vm === j.w.vm && last.vcpu === j.w.vcpu && last.end === t) last.end = t + 1;
         else segs.push({ start: t, end: t + 1, vm: j.w.vm, vcpu: j.w.vcpu });
+      };
+      // Pass 1 assigns only jobs that are in-budget on the specific free pCPU.
+      // Pass 2 borrows leftover idle capacity work-conservingly.
+      for (const pass of [0, 1]) {
+        for (const j of ordered) {
+          if (assigned.has(wkKey(j.w))) continue;
+          const allowed = j.w.affinity.filter((p) => free.has(p));
+          if (!allowed.length) continue;
+          const tracked = apsActive && hasPartitionBudget(j.w.partition);
+          const inBudget = tracked ? allowed.filter((p) => apsInBudget(p, j.w.partition, t)) : allowed;
+          if (pass === 0 && !inBudget.length) continue;
+          if (pass === 1 && tracked && inBudget.length) continue;
+          const candidates = pass === 0 ? inBudget : allowed;
+          const pcpu = (j.lastPcpu !== null && candidates.includes(j.lastPcpu)) ? j.lastPcpu : Math.min(...candidates);
+          assignJob(j, pcpu);
+        }
       }
     }
     const deadlineEvents = jobs
@@ -1531,7 +1745,12 @@ vdev virtio-blk
       let maxResponse = 0;
       for (const j of list) {
         if (j.completed !== null) maxResponse = Math.max(maxResponse, j.completed - j.release);
-        else if (j.missed && j.deadline <= horizon) maxResponse = Math.max(maxResponse, j.deadline - j.release);
+        else if (j.missed) {
+          // Unfinished job response time is at least its time already spent
+          // waiting/running plus its remaining execution, so its slack is
+          // strictly negative rather than a green +0 us.
+          maxResponse = Math.max(maxResponse, (horizon - j.release) + j.remaining);
+        }
       }
       const pcpu = w.affinity.length === 1 ? w.affinity[0] : null;
       return {
@@ -1799,7 +2018,7 @@ vdev virtio-blk
     const body = simResult.tasks.map((t) => {
       const pcpu = t.pcpu === null ? "affinity " + t.affinity.join(",") : "pCPU " + t.pcpu;
       const tag = t.criticality === "safety" ? `<span class="crit-tag">safety</span>` : "";
-      const slackCls = t.slack < 0 ? "slack-bad" : "slack-ok";
+      const slackCls = (t.slack < 0 || t.missed > 0) ? "slack-bad" : "slack-ok";
       const slackTxt = (t.slack >= 0 ? "+" : "") + t.slack + " us";
       return `<tr class="${t.missed ? "miss" : ""}"><td>${escapeHtml(t.vm)}/vCPU${t.vcpu}${tag}</td><td>${escapeHtml(pcpu)}</td><td>${t.prio}</td><td>${escapeHtml(t.partition || "—")}</td><td>${t.exec} us</td><td>${t.onTime}</td><td>${t.late}</td><td>${t.missed}</td><td>${t.maxResponse} us</td><td class="${slackCls}">${slackTxt}</td></tr>`;
     }).join("");
@@ -1847,23 +2066,24 @@ vdev virtio-blk
 
     const resOwners = new Map();
     const resKinds = new Map();
-    const addRes = (label, vmName, kind) => {
+    const addRes = (label, vmName, kind, readOnly = false) => {
       if (!resOwners.has(label)) resOwners.set(label, []);
-      resOwners.get(label).push(vmName);
+      resOwners.get(label).push({ vm: vmName, readOnly });
       resKinds.set(label, kind);
     };
     for (const vm of model.vms) {
       for (const v of vm.vdevs) {
         if (v.hostdev) {
-          const clean = v.hostdev.startsWith("<") ? v.hostdev.slice(1) : v.hostdev;
-          addRes(clean, vm.name, "disk/file");
+          const readOnly = v.hostdev.startsWith("<");
+          const clean = readOnly ? v.hostdev.slice(1) : v.hostdev;
+          addRes(clean, vm.name, "disk/file", readOnly);
         }
         if (v.peer) addRes(v.peer, vm.name, "peer");
       }
       for (const p of (vm.passes || [])) {
         for (const loc of (p.locations || [])) {
-          if ((loc.kind === "mem" || loc.kind === "io") && loc.length !== null) {
-            const start = loc.hostStart !== null ? loc.hostStart : loc.guestStart;
+          if ((loc.kind === "mem" || loc.kind === "io" || loc.kind === "devid") && loc.length !== null) {
+            const start = (loc.hostStart !== null && loc.hostStart !== undefined) ? loc.hostStart : loc.guestStart;
             if (start !== null) addRes(`0x${start.toString(16)}-0x${(start + loc.length - 1).toString(16)}`, vm.name, `pass ${loc.kind}`);
           } else if (loc.kind === "pci" && (loc.hostBdf || loc.guestBdf)) {
             addRes(`pci:${loc.hostBdf || loc.guestBdf}`, vm.name, "pass pci");
@@ -1877,6 +2097,15 @@ vdev virtio-blk
         }
       }
     }
+    const resourceConflict = (r, entries) => {
+      const vmNames = [...new Set(entries.map((owner) => owner.vm))];
+      if (conflictResources.has(r) || conflictResources.has(r.toLowerCase())) return true;
+      if (resKinds.get(r) === "disk/file") {
+        // Shared read-only <hostdev backing files are safe; any writable claim conflicts.
+        return vmNames.length > 1 && entries.some((owner) => !owner.readOnly);
+      }
+      return vmNames.length > 1;
+    };
     const resNodes = [...resOwners.keys()].sort();
     const maxRows = Math.max(model.vms.length, pcpuNodes.length, Math.max(1, resNodes.length));
     const height = Math.max(196, 58 + maxRows * 52);
@@ -1904,8 +2133,9 @@ vdev virtio-blk
       edges.push(`<path d="M 222 ${y1.toFixed(1)} C 304 ${y1.toFixed(1)}, 322 ${y2.toFixed(1)}, 392 ${y2.toFixed(1)}" fill="none" stroke="${stroke}" stroke-width="${isConflict ? 2.2 : 1.6}" opacity="${isConflict ? 0.95 : 0.65}"/>`);
     }
     for (const r of resNodes) {
-      const owners = [...new Set(resOwners.get(r))].sort();
-      const isConflict = owners.length > 1 || conflictResources.has(r) || conflictResources.has(r.toLowerCase());
+      const entries = resOwners.get(r) || [];
+      const owners = [...new Set(entries.map((owner) => owner.vm))].sort();
+      const isConflict = resourceConflict(r, entries);
       const y2 = resY.get(r);
       for (const vmName of owners) {
         const stroke = isConflict ? "#f85149" : colorForVm(vmName);
@@ -1940,8 +2170,9 @@ vdev virtio-blk
     if (resNodes.length) {
       for (const r of resNodes) {
         const y = resY.get(r);
-        const owners = [...new Set(resOwners.get(r))];
-        const isConflict = owners.length > 1 || conflictResources.has(r) || conflictResources.has(r.toLowerCase());
+        const entries = resOwners.get(r) || [];
+        const owners = [...new Set(entries.map((owner) => owner.vm))].sort();
+        const isConflict = resourceConflict(r, entries);
         const lbl = r.length > 26 ? r.slice(0, 24) + "…" : r;
         const sub = `${resKinds.get(r)} · ${owners.length} VM${owners.length === 1 ? "" : "s"}${isConflict ? " · CONFLICT" : ""}`;
         nodes.push(`<g><rect x="668" y="${(y - 18).toFixed(1)}" width="236" height="36" rx="8" fill="${isConflict ? "rgba(248,81,73,0.12)" : "#161b22"}" stroke="${isConflict ? "#f85149" : "#30363d"}" stroke-width="1.5"/><text x="680" y="${(y - 2).toFixed(1)}" fill="#e6edf3" font-size="11" font-family="ui-monospace,monospace" font-weight="650">${escapeHtml(lbl)}</text><text x="680" y="${(y + 11).toFixed(1)}" fill="${isConflict ? "#ff7b72" : "#8b949e"}" font-size="10">${escapeHtml(sub)}</text><title>${escapeHtml(r)} (${escapeHtml(owners.join(", "))})</title></g>`);
@@ -2018,6 +2249,17 @@ vdev virtio-blk
     return options;
   }
 
+  const encodeVcpuKey = (vmName, index) => `${encodeURIComponent(vmName)}:${index}`;
+  function decodeVcpuKey(key) {
+    const sep = String(key).lastIndexOf(":");
+    if (sep < 0) return null;
+    try {
+      return { vmName: decodeURIComponent(String(key).slice(0, sep)), index: Number(String(key).slice(sep + 1)) };
+    } catch (_) {
+      return null;
+    }
+  }
+
   function renderControls() {
     const host = document.getElementById("controls");
     const hostModel = model.host;
@@ -2025,7 +2267,7 @@ vdev virtio-blk
     const html = [];
     for (const vm of model.vms) for (const vcpu of vm.vcpus) {
       const t = workloads.find((w) => w.vm === vm.name && w.vcpu === vcpu.index);
-      const id = `${vm.name}:${vcpu.index}`;
+      const id = encodeVcpuKey(vm.name, vcpu.index);
       ids.add(id);
       const currentAffinity = vcpu.runmask !== null && vcpu.runmask !== undefined
         ? "runmask:" + vcpu.runmask.join(",")
@@ -2057,10 +2299,10 @@ vdev virtio-blk
 
     host.querySelectorAll("[data-prio]").forEach((button) => {
       button.addEventListener("click", () => {
-        const id = button.dataset.prio;
-        const [vmName, indexText] = id.split(":");
-        const vm = model.vms.find((item) => item.name === vmName);
-        const vcpu = vm && vm.vcpus.find((item) => item.index === Number(indexText));
+        const decoded = decodeVcpuKey(button.dataset.prio);
+        if (!decoded) return;
+        const vm = model.vms.find((item) => item.name === decoded.vmName);
+        const vcpu = vm && vm.vcpus.find((item) => item.index === decoded.index);
         if (!vcpu) return;
         const currentValue = vcpu.priority ?? 10;
         vcpu.priority = Math.max(1, Math.min(255, currentValue + Number(button.dataset.delta)));
@@ -2071,10 +2313,10 @@ vdev virtio-blk
     });
     host.querySelectorAll("[data-affinity]").forEach((select) => {
       select.addEventListener("change", () => {
-        const id = select.dataset.affinity;
-        const [vmName, indexText] = id.split(":");
-        const vm = model.vms.find((item) => item.name === vmName);
-        const vcpu = vm && vm.vcpus.find((item) => item.index === Number(indexText));
+        const decoded = decodeVcpuKey(select.dataset.affinity);
+        if (!decoded) return;
+        const vm = model.vms.find((item) => item.name === decoded.vmName);
+        const vcpu = vm && vm.vcpus.find((item) => item.index === decoded.index);
         if (!vcpu) return;
         const value = select.value;
         if (value.startsWith("cluster:")) {
@@ -2092,10 +2334,10 @@ vdev virtio-blk
     });
     host.querySelectorAll("[data-partition]").forEach((input) => {
       input.addEventListener("change", () => {
-        const id = input.dataset.partition;
-        const [vmName, indexText] = id.split(":");
-        const vm = model.vms.find((item) => item.name === vmName);
-        const vcpu = vm && vm.vcpus.find((item) => item.index === Number(indexText));
+        const decoded = decodeVcpuKey(input.dataset.partition);
+        if (!decoded) return;
+        const vm = model.vms.find((item) => item.name === decoded.vmName);
+        const vcpu = vm && vm.vcpus.find((item) => item.index === decoded.index);
         if (!vcpu) return;
         vcpu.partition = input.value.trim() || null;
         syncVcpuToFiles(model, vcpu);
@@ -2135,73 +2377,94 @@ vdev virtio-blk
     const idx = (vcpu.line || 1) - 1;
     if (idx < 0 || idx >= lines.length) return;
     const line = lines[idx];
-    const trimmed = line.trim();
     const leading = line.match(/^\s*/)[0];
     const commentIdx = _commentColumn(line);
     const comment = commentIdx >= 0 ? line.slice(commentIdx) : "";
     const code = (commentIdx >= 0 ? line.slice(0, commentIdx) : line).trim();
-    const tokens = code.split(/\s+/);
+    const tokens = code.split(/\s+/).filter(Boolean);
+    const schedText = vcpu.priority !== null && vcpu.priority !== undefined
+      ? `${vcpu.priority}${vcpu.policy || ""}` : null;
+    const clusterText = vcpu.clusters.length ? "cluster " + vcpu.clusters.join(",") : null;
+    const runmaskText = vcpu.runmask !== null && vcpu.runmask !== undefined && vcpu.runmask.length
+      ? "runmask " + vcpu.runmask.join(",") : null;
+    const partitionText = vcpu.partition ? "partition " + vcpu.partition : null;
     if (tokens[0] === "cpu" && tokens.length > 1) {
       // Inline shorthand: cpu cluster _cpu-0 sched 12
       const out = ["cpu"];
-      let i = 1;
+      const optionWords = new Set(["cpu", "cluster", "runmask", "sched", "partition"]);
       const seen = new Set();
+      let i = 1;
+      const consumeValues = () => {
+        const values = [];
+        while (i < tokens.length && !optionWords.has(tokens[i])) values.push(tokens[i++]);
+        return values;
+      };
       const affinityTokens = () => {
-        if (vcpu.clusters.length) return ["cluster", vcpu.clusters.join(",")];
-        if (vcpu.runmask !== null && vcpu.runmask !== undefined) return ["runmask", vcpu.runmask.join(",")];
+        if (clusterText) return ["cluster", clusterText.slice("cluster ".length)];
+        if (runmaskText) return ["runmask", runmaskText.slice("runmask ".length)];
         return [];
       };
       while (i < tokens.length) {
-        const token = tokens[i];
+        const token = tokens[i++];
         if (token === "cluster" || token === "runmask") {
-          i += 2;
+          consumeValues();
           if (!seen.has("affinity")) { out.push(...affinityTokens()); seen.add("affinity"); }
         } else if (token === "sched") {
-          i += 2;
-          if (!seen.has("sched") && vcpu.priority !== null) { out.push("sched", `${vcpu.priority}${vcpu.policy || ""}`); seen.add("sched"); }
+          consumeValues();
+          if (!seen.has("sched") && schedText !== null) { out.push("sched", schedText); seen.add("sched"); }
         } else if (token === "partition") {
-          i += 2;
-          if (!seen.has("partition") && vcpu.partition) { out.push("partition", vcpu.partition); seen.add("partition"); }
+          consumeValues();
+          if (!seen.has("partition") && partitionText !== null) { out.push("partition", vcpu.partition); seen.add("partition"); }
         } else if (token === "cpu") {
-          i += 1;
+          // Skip repeated cpu token.
         } else {
-          out.push(token); i += 1;
+          out.push(token);
         }
       }
       if (!seen.has("affinity")) { const a = affinityTokens(); if (a.length) out.push(...a); }
-      if (!seen.has("sched") && vcpu.priority !== null) out.push("sched", `${vcpu.priority}${vcpu.policy || ""}`);
+      if (!seen.has("sched") && schedText !== null) out.push("sched", schedText);
       if (!seen.has("partition") && vcpu.partition) out.push("partition", vcpu.partition);
       lines[idx] = leading + out.join(" ") + (comment ? "  " + comment.trim() : "");
-    } else {
-      // Block style: update the subdirective lines in place.
-      const updateLine = (lineNo, replacement) => {
-        if (lineNo && lineNo >= 1 && lineNo <= lines.length) {
-          const old = lines[lineNo - 1];
-          const indent = old.match(/^\s*/)[0];
-          const oldCommentIdx = _commentColumn(old);
-          const oldComment = oldCommentIdx >= 0 ? old.slice(oldCommentIdx) : "";
-          lines[lineNo - 1] = indent + replacement + (oldComment ? "  " + oldComment.trim() : "");
-        }
-      };
-      if (vcpu.subLines.cluster) updateLine(vcpu.subLines.cluster, "cluster " + (vcpu.clusters.join(",") || ""));
-      if (vcpu.subLines.runmask) updateLine(vcpu.subLines.runmask, "runmask " + ((vcpu.runmask || []).join(",")));
-      if (vcpu.subLines.sched) updateLine(vcpu.subLines.sched, "sched " + `${vcpu.priority ?? ""}${vcpu.policy || ""}`);
-      if (vcpu.subLines.partition) updateLine(vcpu.subLines.partition, vcpu.partition ? "partition " + vcpu.partition : "");
-      const insertAfter = idx;
-      const indent = "    ";
-      if (!vcpu.subLines.cluster && !vcpu.subLines.runmask) {
-        const affinity = vcpu.clusters.length ? "cluster " + vcpu.clusters.join(",") : (vcpu.runmask ? "runmask " + vcpu.runmask.join(",") : null);
-        if (affinity) { lines.splice(insertAfter + 1, 0, indent + affinity); }
+      files[fileName] = lines.join("\n");
+      return;
+    }
+    // Block style: update existing subdirective lines in place, remove stale
+    // directives (no empty "runmask " lines), and insert missing ones once.
+    const updates = new Map();
+    const replaceLine = (lineNo, replacement) => {
+      if (!lineNo || lineNo < 1 || lineNo > lines.length) return;
+      const old = lines[lineNo - 1];
+      const oldIndent = old.match(/^\s*/)[0];
+      const oldCommentIdx = _commentColumn(old);
+      const oldComment = oldCommentIdx >= 0 ? old.slice(oldCommentIdx).trim() : "";
+      if (replacement === null) {
+        updates.set(lineNo - 1, oldComment ? oldIndent + oldComment : null);
+      } else {
+        updates.set(lineNo - 1, oldIndent + replacement + (oldComment ? "  " + oldComment : ""));
       }
-      if (!vcpu.subLines.sched && vcpu.priority !== null) {
-        lines.splice(Math.min(idx + 2, lines.length), 0, indent + "sched " + `${vcpu.priority}${vcpu.policy || ""}`);
+    };
+    replaceLine(vcpu.subLines.cluster, clusterText);
+    replaceLine(vcpu.subLines.runmask, runmaskText);
+    replaceLine(vcpu.subLines.sched, schedText !== null ? "sched " + schedText : null);
+    replaceLine(vcpu.subLines.partition, partitionText);
+    const insertions = [];
+    if (clusterText && !vcpu.subLines.cluster) insertions.push(clusterText);
+    if (runmaskText && !vcpu.subLines.runmask) insertions.push(runmaskText);
+    if (schedText !== null && !vcpu.subLines.sched) insertions.push("sched " + schedText);
+    if (partitionText && !vcpu.subLines.partition) insertions.push(partitionText);
+    const newLines = [];
+    for (let i = 0; i < lines.length; i++) {
+      if (updates.has(i)) {
+        const replacement = updates.get(i);
+        if (replacement !== null) newLines.push(replacement);
+      } else {
+        newLines.push(lines[i]);
       }
-      if (!vcpu.subLines.partition && vcpu.partition) {
-        const schedLine = vcpu.subLines.sched || (idx + 2);
-        lines.splice(Math.min(schedLine, lines.length), 0, indent + "partition " + vcpu.partition);
+      if (i === idx && insertions.length) {
+        for (const text of insertions) newLines.push("    " + text);
       }
     }
-    files[fileName] = lines.join("\n");
+    files[fileName] = newLines.join("\n");
   }
 
   // ---------------------------------------------------------------------------

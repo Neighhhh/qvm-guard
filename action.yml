@@ -6,7 +6,7 @@ branding:
 
 inputs:
   paths:
-    description: "Directory or space-separated .qvmconf paths to validate"
+    description: "Directory or space-separated .qvmconf paths to validate (quote paths containing spaces)"
     required: true
   host:
     description: "Optional host.json path (auto-discovered if omitted)"
@@ -50,28 +50,106 @@ runs:
       run: |
         set -euo pipefail
         export PYTHONPATH="${QVM_ACTION_PATH}/src${PYTHONPATH:+:$PYTHONPATH}"
-        ARGS=($QVM_PATHS)
-        EXTRA=()
-        [ -n "$QVM_HOST" ] && EXTRA+=(--host "$QVM_HOST")
-        [ -n "$QVM_ROOT" ] && EXTRA+=(--root "$QVM_ROOT")
-        [ -n "$QVM_IGNORE" ] && EXTRA+=(--ignore "$QVM_IGNORE")
+
+        cleanup() {
+          if [ -n "${sarif_tmp:-}" ]; then rm -f -- "$sarif_tmp"; fi
+          if [ -n "${html_tmp:-}" ]; then rm -f -- "$html_tmp"; fi
+        }
+        sarif_tmp=""
+        html_tmp=""
+        trap cleanup EXIT
+
+        # Split the space-separated paths with shell-like quoting so paths with
+        # spaces work and glob characters are never expanded.
+        ARGS=()
+        if [ -n "$QVM_PATHS" ]; then
+          while IFS= read -r -d '' entry; do
+            ARGS+=("$entry")
+          done < <(python3 - "$QVM_PATHS" <<'PY'
+        import os
+        import shlex
+        import sys
+
+        raw = sys.argv[1]
+        if os.path.exists(raw):
+            parsed = [raw]
+        else:
+            try:
+                parsed = shlex.split(raw)
+            except ValueError:
+                parsed = raw.split()
+        for arg in parsed:
+            sys.stdout.write(arg + "\0")
+        PY
+        )
+        fi
+        if [ "${#ARGS[@]}" -eq 0 ]; then
+          echo "::error::Input 'paths' did not contain any paths" >&2
+          exit 2
+        fi
+
+        # Options accepted by lint, report, and simulate.
+        COMMON_EXTRA=()
+        [ -n "$QVM_HOST" ] && COMMON_EXTRA+=(--host "$QVM_HOST")
+        [ -n "$QVM_ROOT" ] && COMMON_EXTRA+=(--root "$QVM_ROOT")
+
+        # lint/report also accept --ignore; simulate does not.
+        LINT_EXTRA=("${COMMON_EXTRA[@]}")
+        [ -n "$QVM_IGNORE" ] && LINT_EXTRA+=(--ignore "$QVM_IGNORE")
+
+        if [ -n "$QVM_SARIF" ]; then
+          if [ -d "$QVM_SARIF" ]; then
+            echo "::error::SARIF output path is a directory: $QVM_SARIF" >&2
+            exit 1
+          fi
+          sarif_dir=$(dirname -- "$QVM_SARIF")
+          if ! sarif_tmp=$(mktemp "${sarif_dir}/.qvm-guard-sarif.XXXXXX"); then
+            echo "::error::Cannot create SARIF output in ${sarif_dir}" >&2
+            exit 1
+          fi
+          set +e
+          python3 -m qvm_guard lint "${ARGS[@]}" "${LINT_EXTRA[@]}" --format sarif > "$sarif_tmp"
+          SARIF_CODE=$?
+          set -e
+          if [ "$SARIF_CODE" -gt 2 ] || [ ! -s "$sarif_tmp" ]; then
+            echo "::error::Failed to write SARIF output to $QVM_SARIF (exit $SARIF_CODE)" >&2
+            exit 1
+          fi
+          mv -f -- "$sarif_tmp" "$QVM_SARIF"
+          sarif_tmp=""
+        fi
 
         set +e
-        if [ -n "$QVM_SARIF" ]; then
-          python3 -m qvm_guard lint "${ARGS[@]}" "${EXTRA[@]}" --format sarif > "$QVM_SARIF"
-        fi
-        python3 -m qvm_guard lint "${ARGS[@]}" "${EXTRA[@]}"
+        python3 -m qvm_guard lint "${ARGS[@]}" "${LINT_EXTRA[@]}"
         LINT_CODE=$?
         set -e
 
         if [ -n "$QVM_HTML" ]; then
-          HTML_EXTRA=("${EXTRA[@]}")
+          HTML_EXTRA=("${LINT_EXTRA[@]}")
           [ -n "$QVM_WORKLOADS" ] && HTML_EXTRA+=(--workloads "$QVM_WORKLOADS")
-          python3 -m qvm_guard report "${ARGS[@]}" "${HTML_EXTRA[@]}" --html "$QVM_HTML" || true
+          if [ -d "$QVM_HTML" ]; then
+            echo "::error::HTML output path is a directory: $QVM_HTML" >&2
+            exit 1
+          fi
+          html_dir=$(dirname -- "$QVM_HTML")
+          if ! html_tmp=$(mktemp "${html_dir}/.qvm-guard-html.XXXXXX"); then
+            echo "::error::Cannot create HTML output in ${html_dir}" >&2
+            exit 1
+          fi
+          set +e
+          python3 -m qvm_guard report "${ARGS[@]}" "${HTML_EXTRA[@]}" --html "$html_tmp"
+          HTML_CODE=$?
+          set -e
+          if [ "$HTML_CODE" -gt 2 ] || [ ! -s "$html_tmp" ]; then
+            echo "::error::Failed to write HTML output to $QVM_HTML (exit $HTML_CODE)" >&2
+            exit 1
+          fi
+          mv -f -- "$html_tmp" "$QVM_HTML"
+          html_tmp=""
         fi
 
         if [ -n "$QVM_WORKLOADS" ]; then
-          python3 -m qvm_guard simulate "${ARGS[@]}" "${EXTRA[@]}" --workloads "$QVM_WORKLOADS"
+          python3 -m qvm_guard simulate "${ARGS[@]}" "${COMMON_EXTRA[@]}" --workloads "$QVM_WORKLOADS"
         fi
 
         exit "$LINT_CODE"

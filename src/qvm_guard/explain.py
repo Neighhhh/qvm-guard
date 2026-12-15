@@ -404,7 +404,7 @@ RULE_DOCS: dict[str, RuleDoc] = {
         category="Parser & Portability",
         title=RULE_TITLES["QVM024"],
         why=(
-            "An x86-only virtual device (`8259`, `ioapic`, `hpet`, `mc146818`, `pckeyboard`) "
+            "An x86-only virtual device (`8259`, `ioapic`, `hpet`, `mc146818`, `pckeyboard`, `timer8254`) "
             "is configured for an `aarch64` host. This commonly happens when copying an x86 "
             "reference config to an ARM64 automotive SoC."
         ),
@@ -535,8 +535,10 @@ RULE_DOCS: dict[str, RuleDoc] = {
 
 
 def get_rule_doc(rule_id: str) -> RuleDoc:
-    key = rule_id.strip().upper()
-    if key.isdigit():
+    key = str(rule_id).strip().upper()
+    # ``str.isdigit()`` accepts Unicode digits such as "²" which ``int()``
+    # rejects. Only normalize ASCII decimal rule numbers.
+    if key and key.isascii() and key.isdigit():
         key = f"QVM{int(key):03d}"
     doc = RULE_DOCS.get(key)
     if doc is None:

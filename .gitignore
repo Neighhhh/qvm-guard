@@ -17,3 +17,4 @@ docs/report*.html
 lab/
 affinity-fixed/
 dryrun-contrast.sarif
+arm64-cockpit/

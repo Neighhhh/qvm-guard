@@ -49,3 +49,26 @@ where = ["src"]
 "share/qvm-guard/examples/affinity-starvation-fixed/vm/images" = [
   "examples/affinity-starvation-fixed/vm/images/*",
 ]
+"share/qvm-guard/examples/dryrun-contrast" = [
+  "examples/dryrun-contrast/*.qvmconf",
+  "examples/dryrun-contrast/*.json",
+  "examples/dryrun-contrast/README.md",
+]
+"share/qvm-guard/examples/dryrun-contrast/vm/images" = [
+  "examples/dryrun-contrast/vm/images/*",
+]
+"share/qvm-guard/examples/dryrun-contrast-qnx" = [
+  "examples/dryrun-contrast-qnx/*.qvmconf",
+  "examples/dryrun-contrast-qnx/*.json",
+  "examples/dryrun-contrast-qnx/README.md",
+]
+"share/qvm-guard/examples/dryrun-contrast-qnx/data/hypervisor/guest" = [
+  "examples/dryrun-contrast-qnx/data/hypervisor/guest/*",
+]
+"share/qvm-guard/examples/dryrun-contrast-qnx/vm/images" = [
+  "examples/dryrun-contrast-qnx/vm/images/*",
+]
+"share/qvm-guard/examples/qnx-docs" = [
+  "examples/qnx-docs/*.qvmconf",
+  "examples/qnx-docs/README.md",
+]

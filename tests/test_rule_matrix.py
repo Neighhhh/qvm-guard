@@ -289,6 +289,51 @@ class RuleMatrixTests(unittest.TestCase):
                     f"{case.rule_id} fired on its passing fixture; got {sorted(rules)}",
                 )
 
+    def test_timer8254_is_x86_only(self) -> None:
+        rules = lint_case(
+            [base(extra="vdev timer8254\n    loc 0x40")],
+            {**DEFAULT_HOST, "arch": "aarch64"},
+        )
+        self.assertIn("QVM024", rules)
+
+    def test_rule_severity_matrix_for_high_risk_rules(self) -> None:
+        cases = {
+            "QVM004": [base(extra="cpu cluster _cpu-0 sched 10\ncpu cluster _cpu-0 sched 8")],
+            "QVM009": [
+                base("a", "pass\n    loc mem:0xfe200000,0x200000,rn"),
+                base("b", "pass\n    loc mem:0xfe200000,0x200000,rn"),
+            ],
+            "QVM028": [
+                base("a", "vdev virtio-blk\n    hostdev /dev/hd1t178"),
+                base("b", "vdev virtio-blk\n    hostdev /dev/hd1t178"),
+            ],
+            "QVM029": [base().replace("ram 0,1G", "ram 0x80000000,2G")],
+        }
+        expected = {
+            "QVM004": "critical",
+            "QVM009": "critical",
+            "QVM028": "warning",
+            "QVM029": "error",
+        }
+        for rule_id, configs in cases.items():
+            with self.subTest(rule=rule_id):
+                with tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    host_path = root / "host.json"
+                    host_path.write_text(json.dumps(DEFAULT_HOST), encoding="utf-8")
+                    paths = []
+                    for index, text in enumerate(configs):
+                        path = root / f"vm{index}.qvmconf"
+                        path.write_text(textwrap.dedent(text), encoding="utf-8")
+                        paths.append(path)
+                    system = build_system(paths, load_host(host_path), root=root)
+                    severities = {
+                        finding.severity
+                        for finding in lint(system)
+                        if finding.rule_id == rule_id
+                    }
+                    self.assertIn(expected[rule_id], severities)
+
 
 if __name__ == "__main__":
     unittest.main()

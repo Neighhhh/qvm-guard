@@ -68,11 +68,13 @@ def _source_snippet(file: str | None, line: int | None) -> tuple[str, str] | Non
 def render_text(
     system: HypervisorSystem,
     findings: list[Finding],
-    stream=sys.stdout,
+    stream=None,
     suppressed: list[SuppressedFinding] | None = None,
     host_source: str | None = None,
     show_snippets: bool = True,
 ) -> str:
+    if stream is None:
+        stream = sys.stdout
     color = _use_color(stream)
     lines: list[str] = []
     host = system.host
@@ -291,16 +293,32 @@ def _severity_class(severity: str) -> str:
     return severity if severity in {"critical", "error", "warning", "info"} else "info"
 
 
-def _render_verdict_banner(
+def _simulation_has_criticality(simulation: SimulationResult | None) -> bool:
+    if simulation is None:
+        return False
+    return any(task.criticality for task in simulation.tasks)
+
+
+def _verdict_state(
     findings: list[Finding],
     simulation: SimulationResult | None,
     suppressed: list[SuppressedFinding],
-) -> str:
+    dryrun=None,
+) -> tuple[str, str, str, str]:
     summary = summarize(findings)
     safety_missed = simulation.safety_missed if simulation is not None else 0
     total_missed = simulation.total_missed if simulation is not None else 0
-    blocked = bool(summary["critical"] or summary["error"] or safety_missed > 0)
-    warn = bool(not blocked and (summary["warning"] or total_missed > 0))
+    unclassified_missed = total_missed if simulation is not None and not _simulation_has_criticality(simulation) else 0
+    best_effort_missed = total_missed - safety_missed - unclassified_missed
+    dryrun_failed = bool(dryrun is not None and not dryrun.ok)
+    blocked = bool(
+        summary["critical"]
+        or summary["error"]
+        or safety_missed > 0
+        or unclassified_missed > 0
+        or dryrun_failed
+    )
+    warn = bool(not blocked and (summary["warning"] or best_effort_missed > 0))
 
     details: list[str] = []
     if summary["critical"]:
@@ -309,15 +327,23 @@ def _render_verdict_banner(
         details.append(f"{summary['error']} error")
     if summary["warning"]:
         details.append(f"{summary['warning']} warning")
+    if dryrun_failed:
+        details.append(
+            f"qvm dryrun {dryrun.verdict()} ({dryrun.failed} failed, {dryrun.unknown} unknown)"
+        )
     if safety_missed:
         details.append(
             f"{safety_missed} safety-critical deadline {'miss' if safety_missed == 1 else 'misses'}"
         )
-    elif simulation is not None and total_missed:
+    if unclassified_missed:
         details.append(
-            f"{total_missed} best-effort deadline {'miss' if total_missed == 1 else 'misses'}"
+            f"{unclassified_missed} deadline {'miss' if unclassified_missed == 1 else 'misses'} (no criticality map)"
         )
-    elif simulation is not None:
+    if best_effort_missed:
+        details.append(
+            f"{best_effort_missed} best-effort deadline {'miss' if best_effort_missed == 1 else 'misses'}"
+        )
+    if simulation is not None and total_missed == 0 and not dryrun_failed:
         details.append("0 deadline misses")
     if suppressed:
         details.append(f"{len(suppressed)} suppressed (audited)")
@@ -338,13 +364,36 @@ def _render_verdict_banner(
         clean_detail = ", ".join(details) if details else "0 critical, 0 error, 0 warning"
         headline = f"Configuration passed pre-flight checks ({clean_detail})."
         sub = "Ready for on-target qvm dryrun and boot verification."
+    return status_cls, pill, headline, sub
 
+
+def _render_verdict_banner(
+    findings: list[Finding],
+    simulation: SimulationResult | None,
+    suppressed: list[SuppressedFinding],
+    dryrun=None,
+) -> str:
+    status_cls, pill, headline, sub = _verdict_state(findings, simulation, suppressed, dryrun)
     return f"""
     <div class="verdict {status_cls}">
       <div class="verdict-row">{pill}<strong>{_e(headline)}</strong></div>
       <div class="muted small">{_e(sub)}</div>
     </div>
     """
+
+
+def report_exit_code(
+    findings: list[Finding],
+    simulation: SimulationResult | None = None,
+    dryrun=None,
+) -> int:
+    """Exit code matching the report verdict banner."""
+    status_cls, _, _, _ = _verdict_state(findings, simulation, [], dryrun)
+    if status_cls == "bad":
+        return 2
+    if status_cls == "warn":
+        return 1
+    return 0
 
 
 def _render_findings(findings: list[Finding]) -> str:
@@ -467,7 +516,7 @@ def render_topology_graph_svg(system: HypervisorSystem, findings: list[Finding])
             match = re.search(r"pCPU (\d+)", finding.message)
             if match:
                 conflict_pcpus.add(int(match.group(1)))
-        elif finding.rule_id in {"QVM009", "QVM028", "QVM031"}:
+        elif finding.rule_id in {"QVM009", "QVM011", "QVM028", "QVM031"}:
             for quote in re.findall(r"'([^']+)'", finding.message):
                 conflict_rules_by_resource[quote] = finding.rule_id
             for hx in re.findall(r"0x[0-9a-fA-F]+-0x[0-9a-fA-F]+", finding.message):
@@ -476,50 +525,61 @@ def render_topology_graph_svg(system: HypervisorSystem, findings: list[Finding])
             if vec:
                 conflict_rules_by_resource[f"IRQ {vec.group(1)}"] = finding.rule_id
 
+    vm_keys = [f"{idx}:{vm.name}" for idx, vm in enumerate(system.vms)]
+    vm_by_key = {vm_keys[idx]: vm for idx, vm in enumerate(system.vms)}
+    vm_key_by_name: dict[str, str] = {}
+    for key, vm in vm_by_key.items():
+        vm_key_by_name.setdefault(vm.name, key)
+
     # Collect active pCPUs
     used_pcpus: set[int] = set()
     vm_pcpu_edges: list[tuple[str, int, int | None]] = []
-    for vm in system.vms:
+    for key, vm in vm_by_key.items():
         for vcpu in vm.vcpus:
             targets = sorted(vcpu.pcpus(system.host)) if vcpu.pinned() else []
             for pcpu in targets:
                 if 0 <= pcpu < system.host.pcpus:
                     used_pcpus.add(pcpu)
-                    vm_pcpu_edges.append((vm.name, pcpu, vcpu.priority))
+                    vm_pcpu_edges.append((key, pcpu, vcpu.priority))
     pcpu_nodes = sorted(used_pcpus) if used_pcpus else list(range(min(4, system.host.pcpus)))
 
     # Collect host resources (backing files, pass-through ranges/vectors, peers, shmem)
     resource_owners: dict[str, list[str]] = defaultdict(list)
     resource_kinds: dict[str, str] = {}
-    for vm in system.vms:
+    resource_writable: dict[str, set[str]] = defaultdict(set)
+    for key, vm in vm_by_key.items():
         for vdev in vm.vdevs:
             if vdev.hostdev:
-                clean = vdev.hostdev[1:] if vdev.hostdev.startswith("<") else vdev.hostdev
-                resource_owners[clean].append(vm.name)
+                read_only = vdev.hostdev.startswith("<")
+                clean = vdev.hostdev[1:] if read_only else vdev.hostdev
+                if key not in resource_owners[clean]:
+                    resource_owners[clean].append(key)
                 resource_kinds[clean] = "disk/file"
+                if not read_only:
+                    resource_writable[clean].add(key)
             if vdev.peer:
-                resource_owners[vdev.peer].append(vm.name)
+                resource_owners[vdev.peer].append(key)
                 resource_kinds[vdev.peer] = "peer"
             for create in vdev.shmem_creates:
-                key = f"shmem:{create.name}"
-                resource_owners[key].append(vm.name)
-                resource_kinds[key] = "shmem"
+                key_name = f"shmem:{create.name}"
+                resource_owners[key_name].append(key)
+                resource_kinds[key_name] = "shmem"
         for passthrough in vm.passthrough:
             for loc in passthrough.locations:
                 if loc.kind in {"mem", "io"} and loc.length:
                     start = loc.host_start if loc.host_start is not None else loc.guest_start
                     if start is not None:
                         label = f"{start:#x}-{start + loc.length - 1:#x}"
-                        resource_owners[label].append(vm.name)
+                        resource_owners[label].append(key)
                         resource_kinds[label] = f"pass {loc.kind}"
                 elif loc.kind == "pci" and (loc.host_bdf or loc.guest_bdf):
                     label = f"pci:{loc.host_bdf or loc.guest_bdf}"
-                    resource_owners[label].append(vm.name)
+                    resource_owners[label].append(key)
                     resource_kinds[label] = "pass pci"
             for _, host_vec in passthrough.intrs:
                 if host_vec is not None:
                     label = f"IRQ {host_vec}"
-                    resource_owners[label].append(vm.name)
+                    resource_owners[label].append(key)
                     resource_kinds[label] = "pass intr"
 
     res_nodes = sorted(resource_owners.keys())
@@ -535,42 +595,50 @@ def render_topology_graph_svg(system: HypervisorSystem, findings: list[Finding])
         step = usable / count
         return [48 + step * (i + 0.5) for i in range(count)]
 
-    vm_y = {vm.name: y for vm, y in zip(system.vms, y_positions(len(system.vms)))}
+    vm_y = {key: y for key, y in zip(vm_keys, y_positions(len(vm_keys)))}
     pcpu_y = {p: y for p, y in zip(pcpu_nodes, y_positions(len(pcpu_nodes)))}
     res_y = {r: y for r, y in zip(res_nodes, y_positions(len(res_nodes)))}
 
+    def resource_conflict(res_name: str, owners: list[str]) -> bool:
+        if res_name in conflict_rules_by_resource:
+            return True
+        kind = resource_kinds.get(res_name, "")
+        if kind == "disk/file":
+            writable = resource_writable.get(res_name, set())
+            writable_vms = {vm_by_key[key].name for key in writable}
+            return len(writable_vms) > 1
+        return False
+
     svg_edges: list[str] = []
-    # VM -> pCPU edges
     seen_vp: set[tuple[str, int]] = set()
-    for vm_name, pcpu, _ in vm_pcpu_edges:
-        if (vm_name, pcpu) in seen_vp:
+    for vm_key, pcpu, _ in vm_pcpu_edges:
+        if (vm_key, pcpu) in seen_vp:
             continue
-        seen_vp.add((vm_name, pcpu))
-        vm = _vm_by_name(system, vm_name)
+        seen_vp.add((vm_key, pcpu))
+        vm = vm_by_key[vm_key]
         is_conflict = pcpu in conflict_pcpus
-        stroke = "#f85149" if is_conflict else (_vm_color(system, vm) if vm else "#58a6ff")
+        stroke = "#f85149" if is_conflict else _vm_color(system, vm)
         stroke_w = "2.2" if is_conflict else "1.6"
         opacity = "0.95" if is_conflict else "0.6"
-        y1 = vm_y[vm_name]
+        y1 = vm_y[vm_key]
         y2 = pcpu_y[pcpu]
         svg_edges.append(
             f'<path d="M 248 {y1:.1f} C 340 {y1:.1f}, 360 {y2:.1f}, 442 {y2:.1f}" '
             f'fill="none" stroke="{stroke}" stroke-width="{stroke_w}" opacity="{opacity}"/>'
         )
 
-    # VM -> Resource edges (routed cleanly across the graph)
     for res_name in res_nodes:
-        owners = sorted(set(resource_owners[res_name]))
-        is_conflict = len(owners) > 1 or res_name in conflict_rules_by_resource
+        owners = resource_owners[res_name]
+        unique_owners = list(dict.fromkeys(owners))
+        is_conflict = resource_conflict(res_name, unique_owners)
         y2 = res_y[res_name]
-        for vm_name in owners:
-            vm = _vm_by_name(system, vm_name)
-            stroke = "#f85149" if is_conflict else (_vm_color(system, vm) if vm else "#58a6ff")
+        for vm_key in unique_owners:
+            vm = vm_by_key[vm_key]
+            stroke = "#f85149" if is_conflict else _vm_color(system, vm)
             stroke_w = "2.2" if is_conflict else "1.4"
             dash = ' stroke-dasharray="5,3"' if is_conflict else ""
-            # Connect from right side of VM's first pCPU (or directly across if floating)
-            vm_pcpus = [p for vn, p, _ in vm_pcpu_edges if vn == vm_name]
-            y1 = pcpu_y[vm_pcpus[0]] if vm_pcpus else vm_y[vm_name]
+            vm_pcpus = [p for vn, p, _ in vm_pcpu_edges if vn == vm_key]
+            y1 = pcpu_y[vm_pcpus[0]] if vm_pcpus else vm_y[vm_key]
             x1 = 598 if vm_pcpus else 248
             svg_edges.append(
                 f'<path d="M {x1} {y1:.1f} C {x1 + 95} {y1:.1f}, 695 {y2:.1f}, 762 {y2:.1f}" '
@@ -578,13 +646,12 @@ def render_topology_graph_svg(system: HypervisorSystem, findings: list[Finding])
             )
 
     svg_nodes: list[str] = []
-    # Column titles
     svg_nodes.append('<text x="24" y="24" fill="#8b949e" font-size="11" font-weight="700" letter-spacing="1">GUEST VMS</text>')
     svg_nodes.append('<text x="442" y="24" fill="#8b949e" font-size="11" font-weight="700" letter-spacing="1">HOST PCPUS</text>')
     svg_nodes.append('<text x="762" y="24" fill="#8b949e" font-size="11" font-weight="700" letter-spacing="1">HOST RESOURCES &amp; IPC</text>')
 
-    for vm in system.vms:
-        y = vm_y[vm.name]
+    for key, vm in vm_by_key.items():
+        y = vm_y[key]
         color = _vm_color(system, vm)
         crit = system.host.criticality.get(vm.name, "")
         crit_label = f" [{crit}]" if crit else ""
@@ -604,7 +671,7 @@ def render_topology_graph_svg(system: HypervisorSystem, findings: list[Finding])
         stroke = "#f85149" if is_conflict else "#30363d"
         fill = "rgba(248,81,73,0.12)" if is_conflict else "#161b22"
         users = [
-            f"{vn}:p{pr}" if pr is not None else vn
+            f"{vm_by_key[vn].name}:p{pr}" if pr is not None else vm_by_key[vn].name
             for vn, p, pr in vm_pcpu_edges
             if p == pcpu
         ]
@@ -627,14 +694,15 @@ def render_topology_graph_svg(system: HypervisorSystem, findings: list[Finding])
     else:
         for res_name in res_nodes:
             y = res_y[res_name]
-            owners = sorted(set(resource_owners[res_name]))
-            is_conflict = len(owners) > 1 or res_name in conflict_rules_by_resource
+            unique_owners = list(dict.fromkeys(resource_owners[res_name]))
+            owner_names = sorted({vm_by_key[key].name for key in unique_owners})
+            is_conflict = resource_conflict(res_name, unique_owners)
             stroke = "#f85149" if is_conflict else "#30363d"
             fill = "rgba(248,81,73,0.12)" if is_conflict else "#161b22"
             kind = resource_kinds.get(res_name, "resource")
             tag = conflict_rules_by_resource.get(res_name, "SHARED") if is_conflict else kind
             short_name = res_name if len(res_name) <= 28 else "..." + res_name[-25:]
-            sub = f"{tag} · {', '.join(owners)}"
+            sub = f"{tag} · {', '.join(owner_names)}"
             if len(sub) > 36:
                 sub = sub[:33] + "..."
             svg_nodes.append(
@@ -665,6 +733,8 @@ def render_memory_maps_html(system: HypervisorSystem, findings: list[Finding]) -
         entries: list[tuple[int, int, str, str, str]] = []
         # (start, end, kind, label, color)
         for region in vm.memory:
+            if region.length <= 0:
+                continue
             start = region.resolved_start if region.resolved_start is not None else (region.start or 0)
             end = start + region.length
             color = {"ram": "#2f81f7", "rom": "#a371f7", "reserve": "#6e7681"}.get(region.kind, "#58a6ff")
@@ -672,6 +742,8 @@ def render_memory_maps_html(system: HypervisorSystem, findings: list[Finding]) -
         for vdev in vm.vdevs:
             if vdev.loc is not None:
                 start, length = vdev.loc
+                if vdev.type == "8259" and start < 0x1000:
+                    continue
                 end = start + (length if length > 0 else 0x1000)
                 entries.append((start, end, "vdev", f"vdev:{vdev.display_name}", "#d29922"))
         for passthrough in vm.passthrough:
@@ -724,7 +796,7 @@ def render_memory_maps_html(system: HypervisorSystem, findings: list[Finding]) -
                 f'<rect x="{x:.1f}" y="18" width="{box_w:.1f}" height="5" rx="2" fill="{stroke}"/>'
                 f'<text x="{x + 8:.1f}" y="38" fill="#e6edf3" font-size="10.5" font-weight="650">{_e(short_lbl)}</text>'
                 f'<text x="{x + 8:.1f}" y="52" fill="{"#ff7b72" if is_bad else "#8b949e"}" font-size="9.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace">{_e(addr_lbl)}</text>'
-                f'<title>{_e(label)}: {start:#x}..{end - 1:#x}{" (OVERLAP)" if is_bad else ""}</title>'
+                f'<title>{_e(label)}: {start:#x}..{max(start, end - 1):#x}{" (OVERLAP)" if is_bad else ""}</title>'
                 f'</g>'
             )
 
@@ -763,9 +835,9 @@ def _render_memory(system: HypervisorSystem, findings: list[Finding] | None = No
     budget = max(0, host_bytes - reserve_bytes)
     total_ram = sum(vm.ram_bytes for vm in system.vms)
     total_rom = sum(vm.rom_bytes for vm in system.vms)
-    ratio = (total_ram / budget * 100) if budget else 0
+    ratio = (total_ram / budget * 100) if budget else (100.0 if total_ram > 0 else 0.0)
     over = total_ram > budget
-    fill_width = min(100, ratio)
+    fill_width = min(100, max(0.0, ratio))
 
     rows = "".join(
         f"""
@@ -811,11 +883,13 @@ def _render_memory(system: HypervisorSystem, findings: list[Finding] | None = No
 
 
 def _render_devices(system: HypervisorSystem) -> str:
-    claims: dict[str, list[tuple[VM, str]]] = defaultdict(list)
+    claims: dict[str, list[tuple[VM, str, bool]]] = defaultdict(list)
     for vm in system.vms:
         for vdev in vm.vdevs:
             if vdev.hostdev:
-                claims[vdev.hostdev].append((vm, vdev.display_name))
+                read_only = vdev.hostdev.startswith("<")
+                path = vdev.hostdev[1:] if read_only else vdev.hostdev
+                claims[path].append((vm, vdev.display_name, read_only))
     device_paths = set(system.host.devices) | set(claims)
     if not device_paths:
         return '<div class="empty">No host devices are declared or claimed.</div>'
@@ -824,10 +898,13 @@ def _render_devices(system: HypervisorSystem) -> str:
     for path in sorted(device_paths):
         owners = claims.get(path, [])
         by_vm: dict[str, list[str]] = defaultdict(list)
-        for vm, label in owners:
-            by_vm[vm.name].append(label)
-        if len(by_vm) > 1:
-            status = '<span class="badge warning">shared file</span>'
+        for vm, label, read_only in owners:
+            by_vm[vm.name].append(f"{label}{' (ro)' if read_only else ''}")
+        writable_vms = {vm.name for vm, _, read_only in owners if not read_only}
+        if len(writable_vms) > 1:
+            status = '<span class="badge warning">shared file (writable)</span>'
+        elif len(by_vm) > 1:
+            status = '<span class="badge ok">shared read-only</span>'
         elif len(by_vm) == 1:
             status = '<span class="badge ok">claimed</span>'
         else:
@@ -909,7 +986,8 @@ def _render_simulation(system: HypervisorSystem, simulation: SimulationResult | 
     modeled = len(simulation.tasks)
     missed = simulation.total_missed
     missed_tasks = simulation.missed_tasks
-    horizon_ms = simulation.horizon_us / 1000
+    horizon_us = max(1, simulation.horizon_us)
+    horizon_ms = horizon_us / 1000
 
     cards = f"""
     <div class="sim-cards">
@@ -969,17 +1047,17 @@ def _render_simulation(system: HypervisorSystem, simulation: SimulationResult | 
                 vm = _vm_by_name(system, segment.vm)
                 color = _vm_color(system, vm) if vm else "#8b949e"
                 title = f"{segment.vm}/vCPU{segment.vcpu} {segment.start}-{segment.end} us"
-            x = segment.start / simulation.horizon_us * 1000
-            width = max(0.4, (segment.end - segment.start) / simulation.horizon_us * 1000)
+            x = segment.start / horizon_us * 1000
+            width = max(0.4, (segment.end - segment.start) / horizon_us * 1000)
             rects.append(
                 f'<rect x="{x:.2f}" y="4" width="{width:.2f}" height="20" rx="2" '
                 f'fill="{color}"><title>{_e(title)}</title></rect>'
             )
         # Overlay crisp vertical red dashed cutoff markers for missed deadlines on this pCPU
         markers: list[str] = []
-        for ev in simulation.deadline_events:
-            if ev.pcpu == pcpu.pcpu and ev.missed and ev.time_us <= simulation.horizon_us:
-                dx = ev.time_us / simulation.horizon_us * 1000
+        for ev in getattr(simulation, "deadline_events", []):
+            if ev.pcpu == pcpu.pcpu and ev.missed and ev.time_us <= horizon_us:
+                dx = ev.time_us / horizon_us * 1000
                 markers.append(
                     f'<line x1="{dx:.2f}" y1="0" x2="{dx:.2f}" y2="28" stroke="#f85149" '
                     f'stroke-width="1.3" stroke-dasharray="2.2,1.6">'
@@ -1023,7 +1101,7 @@ def _render_simulation(system: HypervisorSystem, simulation: SimulationResult | 
         legend_items.append(
             f'<span><i class="dot" style="background:{color}"></i>{_e(workload.vm)}</span>'
         )
-    if any(ev.missed for ev in simulation.deadline_events):
+    if any(ev.missed for ev in getattr(simulation, "deadline_events", [])):
         legend_items.append(
             '<span><i class="dot" style="background:#f85149"></i>missed deadline cutoff</span>'
         )
@@ -1037,18 +1115,23 @@ def _render_simulation(system: HypervisorSystem, simulation: SimulationResult | 
             pcpu_text = "floating"
         else:
             pcpu_text = "affinity " + ",".join(str(pcpu) for pcpu in task.affinity)
-        utilization = f"{task.runtime_us / simulation.horizon_us * 100:.1f}%"
+        utilization = f"{task.runtime_us / horizon_us * 100:.1f}%"
         row_class = ' class="miss-row"' if task.missed else ""
-        wcrt_text = f"{task.wcrt_us} us" if task.wcrt_us is not None else "—"
-        slack_cls = "slack-bad" if task.slack_us < 0 else "slack-ok"
-        slack_text = f"{task.slack_us:+d} us"
+        wcrt_text = f"{task.wcrt_us} us" if task.wcrt_us is not None else "unschedulable"
+        if task.slack_us is None:
+            slack_cls = "slack-bad"
+            slack_text = "unschedulable"
+        else:
+            slack_cls = "slack-bad" if (task.slack_us < 0 or task.unfinished > 0 or task.missed) else "slack-ok"
+            slack_text = f"{task.slack_us:+d} us"
+        policy_text = task.policy or "r"
         rows.append(
             f"""
             <tr{row_class}>
               <td>{_e(task.vm)}</td>
               <td>vCPU{task.vcpu}</td>
               <td>{_e(pcpu_text)}</td>
-              <td>{task.priority}{_e(task.policy)}</td>
+              <td>{task.priority}{_e(policy_text)}</td>
               <td>{task.period_us} us</td>
               <td>{task.exec_us} us</td>
               <td>{task.jobs}</td>
@@ -1400,7 +1483,7 @@ def render_html(
     <div class="muted small">Generated {_e(generated)}<br>qvm-guard {_e(__version__)}</div>
   </header>
 
-  {_render_verdict_banner(findings, simulation, suppressed or [])}
+  {_render_verdict_banner(findings, simulation, suppressed or [], dryrun)}
 
   <div class="cards">
     <div class="card critical"><div class="num">{summary['critical']}</div><div class="label">Critical</div></div>
@@ -1453,6 +1536,9 @@ def write_report(
     suppressed: list[SuppressedFinding] | None = None,
     dryrun=None,
 ) -> None:
+    if path.exists() and path.is_dir():
+        raise IsADirectoryError(f"report output path is a directory: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         render_html(system, findings, simulation, suppressed=suppressed, dryrun=dryrun),
         encoding="utf-8",

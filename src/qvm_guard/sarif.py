@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from urllib.parse import quote
 
 from . import __version__
 from .model import HypervisorSystem
@@ -50,14 +51,89 @@ SARIF_LEVEL = {
 }
 
 
-def _artifact_uri(file: str | None) -> str:
+def _artifact_uri(file: str | None) -> str | None:
+    """Return a SARIF artifact URI, or ``None`` for system-level findings.
+
+    SARIF 2.1.0 forbids an empty ``artifactLocation.uri`` (§3.4.3). Relative
+    paths inside the current working directory use RFC 3986 percent-encoded
+    POSIX paths; paths outside the CWD use an absolute ``file://`` URI.
+    """
     if not file:
-        return ""
+        return None
     path = Path(file)
     try:
-        return path.resolve().relative_to(Path.cwd().resolve()).as_posix()
-    except ValueError:
-        return path.as_posix()
+        resolved = path.resolve()
+    except OSError:
+        resolved = path
+    try:
+        cwd = Path.cwd().resolve()
+        relative = resolved.relative_to(cwd)
+    except (OSError, ValueError):
+        try:
+            return resolved.as_uri()
+        except ValueError:
+            return quote(resolved.as_posix(), safe="/")
+    return quote(relative.as_posix(), safe="/")
+
+
+def _start_line(line: int | None) -> int:
+    if line is None or isinstance(line, bool):
+        return 1
+    try:
+        value = int(line)
+    except (TypeError, ValueError):
+        return 1
+    return max(1, value)
+
+
+def _source_snippet(finding: Finding) -> str | None:
+    if not finding.file or not finding.line:
+        return None
+    line_no = _start_line(finding.line)
+    try:
+        with Path(finding.file).open("r", encoding="utf-8", errors="replace") as stream:
+            for index, text in enumerate(stream, start=1):
+                if index == line_no:
+                    snippet = text.rstrip("\r\n")
+                    return snippet if snippet.strip() else None
+                if index > line_no:
+                    break
+    except OSError:
+        return None
+    return None
+
+
+def _location(finding: Finding) -> list[dict]:
+    uri = _artifact_uri(finding.file)
+    if uri is None:
+        # System-level findings have no artifact. Do not emit an empty
+        # ``artifactLocation.uri``; identify the VM via logical/address
+        # metadata while keeping a schema-valid physicalLocation object.
+        return [
+            {
+                "physicalLocation": {
+                    "address": {"name": finding.vm or "system"}
+                },
+                "logicalLocations": [
+                    {
+                        "name": finding.vm or "system",
+                        "kind": "resource",
+                    }
+                ],
+            }
+        ]
+    region: dict = {"startLine": _start_line(finding.line), "startColumn": 1}
+    snippet = _source_snippet(finding)
+    if snippet is not None:
+        region["snippet"] = {"text": snippet}
+    return [
+        {
+            "physicalLocation": {
+                "artifactLocation": {"uri": uri},
+                "region": region,
+            }
+        }
+    ]
 
 
 def render_sarif(
@@ -77,56 +153,39 @@ def render_sarif(
         rules.append(rule)
     rule_index = {rule["id"]: index for index, rule in enumerate(rules)}
 
+    def base_result(finding: Finding) -> dict:
+        result = {
+            "ruleId": finding.rule_id,
+            "level": SARIF_LEVEL.get(finding.severity, "note"),
+            "message": {"text": finding.message},
+            "locations": _location(finding),
+            "properties": {
+                "severity": finding.severity,
+                "vm": finding.vm,
+            },
+        }
+        index = rule_index.get(finding.rule_id)
+        if index is not None:
+            result["ruleIndex"] = index
+        return result
+
     results = []
     for finding in findings:
-        location = {
-            "physicalLocation": {
-                "artifactLocation": {"uri": _artifact_uri(finding.file)},
-                "region": {"startLine": finding.line or 1, "startColumn": 1},
-            }
-        }
-        results.append(
-            {
-                "ruleId": finding.rule_id,
-                "ruleIndex": rule_index.get(finding.rule_id, 0),
-                "level": SARIF_LEVEL.get(finding.severity, "note"),
-                "message": {"text": finding.message},
-                "locations": [location],
-                "properties": {
-                    "severity": finding.severity,
-                    "vm": finding.vm,
-                },
-            }
-        )
+        results.append(base_result(finding))
 
     for item in suppressed or []:
         finding = item.finding
-        location = {
-            "physicalLocation": {
-                "artifactLocation": {"uri": _artifact_uri(finding.file)},
-                "region": {"startLine": finding.line or 1, "startColumn": 1},
-            }
-        }
-        results.append(
+        result = base_result(finding)
+        source = str(item.source or "")
+        kind = "inSource" if source.strip().lower().startswith("inline") else "external"
+        result["suppressions"] = [
             {
-                "ruleId": finding.rule_id,
-                "ruleIndex": rule_index.get(finding.rule_id, 0),
-                "level": SARIF_LEVEL.get(finding.severity, "note"),
-                "message": {"text": finding.message},
-                "locations": [location],
-                "suppressions": [
-                    {
-                        "kind": "external",
-                        "justification": f"{item.reason} ({item.source})",
-                    }
-                ],
-                "properties": {
-                    "severity": finding.severity,
-                    "vm": finding.vm,
-                    "suppressed": True,
-                },
+                "kind": kind,
+                "justification": f"{item.reason} ({item.source})",
             }
-        )
+        ]
+        result["properties"]["suppressed"] = True
+        results.append(result)
 
     payload = {
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",

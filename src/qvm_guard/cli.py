@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import platform
+import re
 import sys
 import sysconfig
 import time
@@ -9,12 +12,12 @@ from pathlib import Path
 
 from . import __version__
 from .diff import build_diff, diff_exit_code, render_diff_markdown, render_diff_text
-from .dryrun import load_dryrun_log, parse_dryrun_log
+from .dryrun import load_dryrun_log
 from .explain import RULE_DOCS, get_rule_doc, render_explain_text, render_rules_list
 from .fixer import write_fixed
 from .host import load_host, parse_qnx_dump, write_host_manifest
 from .model import build_system
-from .report import render_json, render_text, write_report
+from .report import render_json, render_text, report_exit_code, write_report
 from .rules import (
     apply_suppressions,
     exit_code,
@@ -35,15 +38,28 @@ from .studio import serve_studio
 
 def _load_paths(paths: list[str]) -> list[Path]:
     files: list[Path] = []
+    seen: set[Path] = set()
+
+    def add(path: Path) -> None:
+        try:
+            key = path.resolve()
+        except OSError:
+            key = path
+        if key not in seen:
+            seen.add(key)
+            files.append(path)
+
     for raw in paths:
         path = Path(raw)
         if path.is_dir():
-            files.extend(sorted(path.glob("*.qvmconf")))
+            for child in sorted(path.glob("*.qvmconf")):
+                if child.is_file():
+                    add(child)
         elif path.is_file():
-            files.append(path)
+            add(path)
         else:
             raise FileNotFoundError(f"no such file or directory: {path}")
-    files = sorted(dict.fromkeys(files))
+    files.sort(key=lambda item: str(item))
     if not files:
         raise FileNotFoundError("no .qvmconf files found")
     return files
@@ -160,13 +176,13 @@ def _build_simulation(
     if not workloads_path:
         return None
     workloads, horizon = load_workloads(Path(workloads_path), system)
-    if horizon_us:
+    if horizon_us is not None:
         horizon = horizon_us
     return simulate(
         system,
         workloads,
         horizon,
-        rr_quantum_us=rr_quantum_us or DEFAULT_RR_QUANTUM_US,
+        rr_quantum_us=rr_quantum_us if rr_quantum_us is not None else DEFAULT_RR_QUANTUM_US,
         aps_window_us=aps_window_us,
         switch_overhead_us=switch_overhead_us,
     )
@@ -197,7 +213,7 @@ def _cmd_report(args) -> int:
     if simulation is not None:
         print()
         print(render_simulation_text(simulation))
-    return exit_code(findings)
+    return report_exit_code(findings, simulation, dryrun)
 
 
 def _cmd_simulate(args) -> int:
@@ -238,6 +254,7 @@ def _cmd_fix(args) -> int:
         None if dry_run else Path(args.out),
         strategy=strategy,
         dry_run=dry_run,
+        in_place=bool(getattr(args, "in_place", False)),
     )
     if dry_run:
         print(f"Dry run (strategy={strategy}; no files written):")
@@ -253,6 +270,10 @@ def _cmd_fix(args) -> int:
             print(f"  - {item}")
     else:
         print("No automatic fixes were applied.")
+    if getattr(result, "diagnostics", None):
+        print("Diagnostics:")
+        for item in result.diagnostics:
+            print(f"  ! {item}")
     print()
     print("After fix:")
     _print_summary(result.remaining)
@@ -289,19 +310,26 @@ def _build_path_with_host(path_value: str, host, root_value: str | None):
 
 def _diff_variant(args, side: str):
     path_value = getattr(args, side)
+    path = Path(path_value)
+    companion_dir = _common_dir([path_value]) or (path if path.is_dir() else path.parent)
     host_value = getattr(args, f"{side}_host", None) or args.host
     if host_value:
-        host = load_host(Path(host_value))
+        host_path = Path(host_value)
+        if host_path.is_dir():
+            raise IsADirectoryError(f"host manifest is a directory: {host_path}")
+        host = load_host(host_path)
     else:
-        candidate = Path(path_value) / "host.json"
+        candidate = companion_dir / "host.json"
         host = load_host(candidate if candidate.is_file() else None)
     root_value = getattr(args, f"{side}_root", None)
+    if not root_value:
+        root_value = str(path if path.is_dir() else path.parent)
     system = _build_path_with_host(path_value, host, root_value)
     active, suppressed = _lint_for_args(system, args)
 
     workloads_value = getattr(args, f"{side}_workloads", None) or args.workloads
     if not workloads_value:
-        candidate = Path(path_value) / "workloads.json"
+        candidate = companion_dir / "workloads.json"
         if candidate.is_file():
             workloads_value = str(candidate)
     simulation = None
@@ -311,6 +339,8 @@ def _diff_variant(args, side: str):
             workloads_value,
             getattr(args, "horizon_us", None),
             getattr(args, "rr_quantum_us", None),
+            getattr(args, "aps_window_us", None),
+            getattr(args, "switch_overhead_us", 0),
         )
     return system, active, suppressed, simulation
 
@@ -335,6 +365,33 @@ def _cmd_diff(args) -> int:
     return diff_exit_code(report)
 
 
+def _coverage_token(name: str) -> str:
+    text = Path(name).name.lower()
+    for suffix in (".dryrun.qvmconf", ".qvmconf"):
+        if text.endswith(suffix):
+            text = text[: -len(suffix)]
+            break
+    if text.endswith("-vm"):
+        text = text[:-3]
+    return text.replace("_", "-")
+
+
+def _dryrun_coverage(system, dryrun) -> tuple[int, list[str]]:
+    entry_tokens = {_coverage_token(entry.name) for entry in dryrun.entries}
+    uncovered: list[str] = []
+    covered = 0
+    for vm in system.vms:
+        candidates = {
+            _coverage_token(vm.name),
+            _coverage_token(Path(vm.source).stem),
+        }
+        if candidates & entry_tokens:
+            covered += 1
+        else:
+            uncovered.append(vm.name)
+    return covered, uncovered
+
+
 def _cmd_verify(args) -> int:
     system = _build(args)
     findings, suppressed = _lint_for_args(system, args)
@@ -346,8 +403,13 @@ def _cmd_verify(args) -> int:
         _resolve_workloads_path(args),
         getattr(args, "horizon_us", None),
         getattr(args, "rr_quantum_us", None),
+        getattr(args, "aps_window_us", None),
+        getattr(args, "switch_overhead_us", 0),
     )
+    covered, uncovered = _dryrun_coverage(system, dryrun)
     verdict = _print_verdict_line(findings, dryrun)
+    if uncovered:
+        verdict += f" | dryrun coverage: {covered}/{len(system.vms)} VMs (missing: {', '.join(uncovered)})"
     print("QVM Guard verification")
     print(verdict)
     print()
@@ -367,14 +429,19 @@ def _cmd_verify(args) -> int:
         write_report(output, system, findings, simulation, suppressed=suppressed, dryrun=dryrun)
         print()
         print(f"Wrote {output}")
-    if not dryrun.ok:
+    if not dryrun.ok or uncovered:
         return 2
     return exit_code(findings)
 
 
 def _cmd_init(args) -> int:
     target = Path(args.dir)
-    written = scaffold_project(target, board=args.board, include_ci=not args.no_ci)
+    written = scaffold_project(
+        target,
+        board=args.board,
+        include_ci=not args.no_ci,
+        force=bool(getattr(args, "force", False)),
+    )
     print(f"Initialized QVM Guard project ({args.board}) in {target}")
     for path in written:
         print(f"  + {path}")
@@ -387,39 +454,102 @@ def _cmd_init(args) -> int:
 
 
 def _cmd_studio(args) -> int:
+    if not 1 <= args.port <= 65535:
+        raise ValueError(f"invalid --port {args.port}; expected 1..65535")
+    target = Path(args.dir) if getattr(args, "dir", None) else _find_examples("mixed")
+    if not target.is_dir():
+        raise FileNotFoundError(f"studio workspace not found: {target}")
     return serve_studio(
-        Path(args.dir),
+        target,
         host=args.bind,
         port=args.port,
         open_browser=not args.no_open,
+        allow_remote=bool(getattr(args, "allow_remote", False)),
+        allow_new_files=bool(getattr(args, "allow_new_files", False)),
     )
 
 
-def _snapshot_mtimes(paths: list[str]) -> dict[str, int]:
-    snap: dict[str, int] = {}
-    for raw in paths:
+def _collect_include_paths(path: Path, seen: set[Path]) -> None:
+    try:
+        resolved = path.resolve()
+    except OSError:
+        return
+    if resolved in seen or not path.is_file():
+        return
+    seen.add(resolved)
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return
+    for match in re.finditer(r"^\s*@([^\s#]+)", text, re.MULTILINE):
+        raw = match.group(1)
+        target = Path(raw)
+        if not target.is_absolute():
+            target = path.parent / target
+        _collect_include_paths(target, seen)
+
+
+def _watch_paths(args) -> list[Path]:
+    candidates: set[Path] = set()
+    seen_includes: set[Path] = set()
+    for raw in args.paths:
         path = Path(raw)
-        targets = (
-            list(path.glob("*.qvmconf")) + [path / "host.json", path / "workloads.json"]
-            if path.is_dir()
-            else [path]
-        )
-        for item in targets:
-            if item.is_file():
-                try:
-                    snap[str(item.resolve())] = item.stat().st_mtime_ns
-                except OSError:
-                    pass
+        if path.is_dir():
+            for item in path.rglob("*"):
+                if item.is_file() and item.suffix.lower() in {".qvmconf", ".json", ".conf", ".inc"}:
+                    candidates.add(item.resolve())
+                    _collect_include_paths(item, seen_includes)
+        elif path.is_file():
+            candidates.add(path.resolve())
+            _collect_include_paths(path, seen_includes)
+            companion = path.parent
+            for name in ("host.json", "workloads.json"):
+                item = companion / name
+                if item.is_file():
+                    candidates.add(item.resolve())
+        else:
+            candidates.add(path)
+    for attr in ("host", "workloads", "qvm_dryrun_log"):
+        raw = getattr(args, attr, None)
+        if raw:
+            item = Path(raw)
+            candidates.add(item.resolve() if item.exists() else item)
+    for raw in ("host.json", "workloads.json"):
+        # explicit auto-discovered companions are covered above
+        pass
+    candidates.update(seen_includes)
+    return sorted(candidates, key=lambda item: str(item))
+
+
+def _snapshot_mtimes(args) -> dict[str, int]:
+    snap: dict[str, int] = {}
+    for item in _watch_paths(args):
+        if item.is_file():
+            try:
+                snap[str(item)] = item.stat().st_mtime_ns
+            except OSError:
+                pass
     return snap
 
 
+def _watch_error_types() -> tuple[type[BaseException], ...]:
+    return (OSError, ValueError, OverflowError, UnicodeDecodeError, json.JSONDecodeError)
+
+
 def _cmd_watch(args) -> int:
-    interval = max(0.1, float(args.interval))
+    try:
+        interval = float(args.interval)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"invalid --interval: {args.interval!r}") from exc
+    if not math.isfinite(interval) or interval <= 0:
+        raise ValueError(f"invalid --interval {args.interval!r}; expected a positive finite number")
+    interval = max(0.1, interval)
     last_snap: dict[str, int] | None = None
     runs = 0
+    had_error = False
     try:
         while True:
-            snap = _snapshot_mtimes(args.paths)
+            snap = _snapshot_mtimes(args)
             if snap != last_snap:
                 last_snap = snap
                 runs += 1
@@ -450,10 +580,12 @@ def _cmd_watch(args) -> int:
                         if sim is not None:
                             print()
                             print(render_simulation_text(sim))
-                except (FileNotFoundError, ValueError, json.JSONDecodeError) as exc:
+                    had_error = False
+                except _watch_error_types() as exc:
+                    had_error = True
                     print(f"qvm-guard: error: {exc}", file=sys.stderr)
                 if args.once:
-                    return 0
+                    return 2 if had_error else 0
             time.sleep(interval)
     except KeyboardInterrupt:
         print("\nStopped watch mode.")
@@ -477,16 +609,36 @@ def _cmd_explain(args) -> int:
 
 
 def _cmd_host(args) -> int:
+    reserve_mib = getattr(args, "reserve_mib", None)
+    if reserve_mib is not None and reserve_mib < 0:
+        raise ValueError(f"invalid --reserve-mib {reserve_mib}; expected a non-negative integer")
+    reserve_bytes = (reserve_mib or 0) * 1024 * 1024
+    output = Path(args.out)
+    if output.exists() and output.is_dir():
+        raise IsADirectoryError(f"host manifest output path is a directory: {output}")
+    output.parent.mkdir(parents=True, exist_ok=True)
     if getattr(args, "from_qnx", None):
-        text = Path(args.from_qnx).read_text(encoding="utf-8", errors="replace")
+        source = Path(args.from_qnx)
+        if source.is_dir():
+            raise IsADirectoryError(f"--from-qnx expects a file, not a directory: {source}")
+        text = source.read_text(encoding="utf-8", errors="replace")
         host = parse_qnx_dump(
             text,
-            name=args.name,
-            reserve_bytes=args.reserve_mib * 1024 * 1024,
+            name=getattr(args, "name", None),
+            reserve_bytes=reserve_bytes,
         )
-        write_host_manifest(Path(args.out), host)
+        write_host_manifest(output, host)
     else:
-        host = write_host_manifest(Path(args.out))
+        host = load_host(None)
+        host.name = getattr(args, "name", None) or (platform.node() or "local-host")
+        host.synthetic = False
+        if reserve_mib is not None:
+            host.reserve_bytes = reserve_bytes
+        if host.reserve_bytes > host.memory_bytes:
+            raise ValueError(
+                f"--reserve-mib {reserve_mib} exceeds host memory ({host.memory_bytes} bytes)"
+            )
+        write_host_manifest(output, host)
     print(f"Wrote host manifest: {args.out}")
     print(
         f"Host: {host.name} | {host.pcpus} pCPUs | {host.memory_bytes} bytes RAM | "
@@ -623,6 +775,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="isolate = move best-effort off safety cores; reprioritize = raise safety + APS; aps = assign APS partitions",
     )
     fix_parser.add_argument("--dry-run", action="store_true", help="print unified diff without writing files")
+    fix_parser.add_argument("--in-place", action="store_true", help="explicitly allow writing repaired configs back into the source directory")
     fix_parser.add_argument("--out", default="qvm-guard-fixed", help="output directory")
     fix_parser.set_defaults(func=_cmd_fix)
 
@@ -646,6 +799,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_RR_QUANTUM_US,
         help=f"round-robin timeslice in microseconds (default {DEFAULT_RR_QUANTUM_US})",
     )
+    diff_parser.add_argument("--aps-window-us", type=int, help="override QNX APS sliding window in microseconds")
+    diff_parser.add_argument("--switch-overhead-us", type=int, default=0, help="vCPU context-switch overhead in microseconds")
     diff_parser.add_argument("--format", choices=("text", "json", "markdown"), default="text")
     diff_parser.add_argument(
         "--ignore",
@@ -676,6 +831,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_RR_QUANTUM_US,
         help=f"round-robin timeslice in microseconds (default {DEFAULT_RR_QUANTUM_US})",
     )
+    verify_parser.add_argument("--aps-window-us", type=int, help="override QNX APS sliding window in microseconds")
+    verify_parser.add_argument("--switch-overhead-us", type=int, default=0, help="vCPU context-switch overhead in microseconds")
     verify_parser.add_argument("--html", help="optional full HTML report output path")
     verify_parser.add_argument(
         "--ignore",
@@ -705,15 +862,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="hardware profile (default: automotive-x86)",
     )
     init_parser.add_argument("--no-ci", action="store_true", help="omit .github/workflows/qvm-guard.yml")
+    init_parser.add_argument("--force", action="store_true", help="overwrite existing scaffold files (including guest images)")
     init_parser.set_defaults(func=_cmd_init)
 
     studio_parser = subparsers.add_parser(
         "studio", help="launch the local interactive web workbench backed by the Python engine"
     )
-    studio_parser.add_argument("dir", nargs="?", default="examples/mixed-criticality", help="config directory")
+    studio_parser.add_argument("dir", nargs="?", default=None, help="config directory (default: bundled mixed-criticality example)")
     studio_parser.add_argument("--port", type=int, default=8765, help="HTTP port (default 8765)")
     studio_parser.add_argument("--bind", default="127.0.0.1", help="bind address (default 127.0.0.1)")
     studio_parser.add_argument("--no-open", action="store_true", help="do not open a browser automatically")
+    studio_parser.add_argument("--allow-remote", action="store_true", help="explicitly allow binding Studio to a non-loopback address (CSRF token + Origin checks still apply)")
+    studio_parser.add_argument("--allow-new-files", action="store_true", help="allow /api/save to create new workspace files (default: edit existing files only)")
     studio_parser.set_defaults(func=_cmd_studio)
 
     watch_parser = subparsers.add_parser(
@@ -726,6 +886,10 @@ def build_parser() -> argparse.ArgumentParser:
     watch_parser.add_argument("--no-auto", action="store_true", help="disable auto-discovery")
     watch_parser.add_argument("--interval", type=float, default=0.5, help="poll interval in seconds")
     watch_parser.add_argument("--once", action="store_true", help="run once and exit (useful for testing)")
+    watch_parser.add_argument("--horizon-us", type=int, help="override the simulation horizon")
+    watch_parser.add_argument("--rr-quantum-us", type=int, default=DEFAULT_RR_QUANTUM_US, help=f"round-robin timeslice in microseconds (default {DEFAULT_RR_QUANTUM_US})")
+    watch_parser.add_argument("--aps-window-us", type=int, help="override QNX APS sliding window in microseconds")
+    watch_parser.add_argument("--switch-overhead-us", type=int, default=0, help="vCPU context-switch overhead in microseconds")
     watch_parser.add_argument("--ignore", action="append", default=[], metavar="RULE[,RULE...]")
     watch_parser.set_defaults(func=_cmd_watch)
 
@@ -739,8 +903,8 @@ def build_parser() -> argparse.ArgumentParser:
     host_parser.add_argument(
         "--reserve-mib",
         type=int,
-        default=0,
-        help="host RAM reserve in MiB (default 0 for an introspected target)",
+        default=None,
+        help="host RAM reserve in MiB (default 0 for an introspected target; synthetic host keeps its default)",
     )
     host_parser.set_defaults(func=_cmd_host)
 
@@ -762,7 +926,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return args.func(args)
-    except (FileNotFoundError, ValueError, json.JSONDecodeError) as error:
+    except (
+        OSError,
+        ValueError,
+        OverflowError,
+        UnicodeDecodeError,
+        json.JSONDecodeError,
+    ) as error:
         print(f"qvm-guard: error: {error}", file=sys.stderr)
         return 2
 

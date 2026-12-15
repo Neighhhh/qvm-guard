@@ -132,9 +132,7 @@ ready vCPUs to free pCPUs globally:
 
 It emits merged timeline segments, per-job `deadline_events` (rendered as red dashed cutoff markers on the Gantt), exact **Hyperperiod (`math.lcm`)** detection, and per-task statistics (jobs, on-time, late, unfinished, deadline misses, runtime, max response, exact analytical **WCRT (RTA)** for pinned single-core tasks, and **Slack** = `deadline - worst_case_response`). A job that completes after its deadline is late; one that never completes in the horizon is unfinished. This is what makes both the 90%-load priority-inversion case and the affinity-starvation case visible: the safety vCPU can be blocked on pCPU 0 while pCPU 3 is idle.
 
-The simulator is tick-based at 1 µs resolution, not discrete-event. Hardware interrupts,
-host service threads, cache/bus effects, and the guest-internal scheduler are out
-of scope; the report states this explicitly.
+The simulator is event-stepped with 1 µs granularity: it jumps between releases, completions, round-robin quanta, APS/sporadic budget events and switch boundaries while preserving the tick-level scheduling order. Hardware interrupts, host service threads, cache/bus effects, and the guest-internal scheduler are out of scope; the report states this explicitly.
 
 ### Rule catalog
 
@@ -275,4 +273,4 @@ A second scenario, `examples/affinity-starvation/`, models multi-pCPU affinity: 
 - **Simulation overclaim.** The scheduler is a deterministic vCPU-level design-time model; reports explicitly exclude hardware interrupts, host service threads, cache/bus effects, and guest-internal schedulers. Never marketed as a certified QNX timing guarantee.
 - **Unknown options.** Preserved as tokens and surfaced via `QVM015`; never silently dropped.
 - **No hypervisor runtime in Colab.** Core analysis runs zero-dependency in Python stdlib; real QNX runtime transcripts are bundled under `qnx/runtime/` so `verify` and `host --from-qnx` work anywhere without redistributing proprietary QNX binaries.
-- **UI/engine drift.** `qvm-guard studio` calls the real Python 31-rule engine directly, and both `studio` and `docs/interactive.html` are verified end-to-end in headless Chromium with 0 console errors alongside 109 unit tests and 1M fuzz inputs.
+- **UI/engine drift.** `qvm-guard studio` calls the real Python 31-rule engine directly, and both `studio` and `docs/interactive.html` are verified end-to-end in headless Chromium with 0 console errors alongside 289 unit tests and 1M fuzz inputs.

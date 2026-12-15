@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import platform
 import re
@@ -49,16 +50,21 @@ def _synthetic_host() -> Host:
         try:
             for line in meminfo.read_text().splitlines():
                 if line.startswith("MemTotal:"):
-                    memory_bytes = int(line.split()[1]) * 1024
+                    parsed = int(line.split()[1]) * 1024
+                    if parsed > 0:
+                        memory_bytes = parsed
                     break
         except (OSError, ValueError):
             pass
     clusters = {f"_cpu-{index}": [index] for index in range(pcpus)}
+    # Reserve up to 1 GiB, but scale down on very small hosts so the synthetic
+    # manifest never reserves more than half of the reported memory.
+    reserve_bytes = min(1 * 1024**3, memory_bytes // 2)
     return Host(
         name="synthetic-host",
         pcpus=pcpus,
         memory_bytes=memory_bytes,
-        reserve_bytes=1 * 1024**3,
+        reserve_bytes=reserve_bytes,
         arch=_normalize_arch(platform.machine()),
         clusters=clusters,
         devices={},
@@ -66,6 +72,24 @@ def _synthetic_host() -> Host:
         criticality={},
         synthetic=True,
     )
+
+
+def _union_length(intervals: list[tuple[int, int]]) -> int:
+    """Length of the union of inclusive ``(start, end)`` intervals."""
+    if not intervals:
+        return 0
+    ordered = sorted(intervals)
+    total = 0
+    current_start, current_end = ordered[0]
+    for start, end in ordered[1:]:
+        if start <= current_end + 1:
+            if end > current_end:
+                current_end = end
+        else:
+            total += current_end - current_start + 1
+            current_start, current_end = start, end
+    total += current_end - current_start + 1
+    return total
 
 
 def parse_qnx_dump(
@@ -104,12 +128,19 @@ def parse_qnx_dump(
     clusters: dict[str, list[int]] = {}
     for line in text.splitlines():
         mask_match = re.search(
-            r"(?:cpumask|mask|runmask)\s*[=:]\s*(0x[0-9a-fA-F]+|\d+)", line
+            r"\b(?:cpumask|runmask|mask)\b\s*[=:]\s*(?:0[xX])?([0-9a-fA-F]+)",
+            line,
+            re.IGNORECASE,
         )
-        name_match = re.search(r"\bname\s*[=:]\s*([^\s,]+)", line)
+        name_match = re.search(
+            r"\bname\s*[=:]\s*([^\s,]+)", line, re.IGNORECASE
+        )
         if not (mask_match and name_match):
             continue
-        mask = int(mask_match.group(1), 0)
+        try:
+            mask = int(mask_match.group(1), 16)
+        except ValueError:
+            continue
         cpu_list = [index for index in range(pcpus) if mask & (1 << index)]
         if cpu_list:
             clusters[name_match.group(1).strip("'\"")] = cpu_list
@@ -127,16 +158,21 @@ def parse_qnx_dump(
             continue
         start = int(match.group(1), 16)
         end = int(match.group(2), 16)
+        if end < start:
+            continue
         path = match.group(3).strip()
+        path_normalized = path.rstrip("/")
+        if not path_normalized:
+            continue
         length = end - start + 1
         entry = {"start": hex(start), "length": hex(length)}
-        leaf = path.rstrip("/").split("/")[-1]
+        leaf = path_normalized.split("/")[-1]
         asinfo.setdefault(leaf, entry)
-        asinfo.setdefault(path.lstrip("/"), entry)
-        if path.endswith("/ram") and not path.endswith("/sysram"):
-            asinfo_ram_ranges.append((start, length))
+        asinfo.setdefault(path_normalized.lstrip("/"), entry)
+        if path_normalized.endswith("/ram") and not path_normalized.endswith("/sysram"):
+            asinfo_ram_ranges.append((start, end))
 
-    memory_bytes = sum(length for _, length in asinfo_ram_ranges)
+    memory_bytes = _union_length(asinfo_ram_ranges)
     if memory_bytes <= 0:
         free_match = re.search(
             r"FreeMem:[^/]+/(\d+)\s*([BKMG])", text, re.IGNORECASE
@@ -150,10 +186,18 @@ def parse_qnx_dump(
 
     aps_partitions: dict[str, dict] = {}
     aps_window_us = 1000
-    window_match = re.search(r"window\s*size\s*[:=]\s*(\d+)\s*(ms|us)", text, re.IGNORECASE)
+    window_match = re.search(
+        r"\bwindow\s*size\s*[:=]\s*(\d+)\s*(ms|us)\b",
+        text,
+        re.IGNORECASE,
+    )
     if window_match:
         win_val = int(window_match.group(1))
-        aps_window_us = win_val * 1000 if window_match.group(2).lower() == "ms" else win_val
+        candidate = (
+            win_val * 1000 if window_match.group(2).lower() == "ms" else win_val
+        )
+        if candidate > 0:
+            aps_window_us = candidate
 
     for line in text.splitlines():
         aps_kv = re.search(
@@ -220,67 +264,197 @@ def write_host_manifest(path: Path, host: Host | None = None) -> Host:
     }
     if host.aps_partitions:
         payload["aps_partitions"] = host.aps_partitions
+    if host.aps_partitions or host.aps_window_us != 1000:
         payload["aps_window_us"] = host.aps_window_us
+    if path.exists() and path.is_dir():
+        raise IsADirectoryError(f"host manifest output path is a directory: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     return host
+
+
+def _require_int(
+    value: object,
+    path: Path,
+    field_name: str,
+    *,
+    minimum: int | None = None,
+) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{path}: host.{field_name} must be an integer")
+    if minimum is not None and value < minimum:
+        raise ValueError(f"{path}: host.{field_name} must be >= {minimum}")
+    return value
+
+
+def _require_percent(value: object, path: Path, field_name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{path}: host.{field_name} must be a number")
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError(f"{path}: host.{field_name} must be finite")
+    if not 0.0 <= number <= 100.0:
+        raise ValueError(f"{path}: host.{field_name} must be between 0 and 100")
+    return number
+
+
+def _reject_json_constant(value: str) -> None:
+    raise ValueError(f"invalid JSON constant {value!r}")
 
 
 def load_host(path: Path | None) -> Host:
     if path is None:
         return _synthetic_host()
 
-    data = json.loads(path.read_text(encoding="utf-8"))
-    pcpus = int(data.get("pcpus", 0))
-    if pcpus <= 0:
-        raise ValueError(f"{path}: host.pcpus must be a positive integer")
+    try:
+        text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as error:
+        raise ValueError(f"{path}: host manifest is not valid UTF-8: {error}") from error
+    data = json.loads(text, parse_constant=_reject_json_constant)
+    if not isinstance(data, dict):
+        raise ValueError(f"{path}: host manifest must be a JSON object")
 
-    memory_bytes = int(data.get("memory_bytes", 0))
-    if memory_bytes <= 0:
+    if "pcpus" not in data:
+        raise ValueError(f"{path}: host.pcpus must be a positive integer")
+    pcpus = _require_int(data["pcpus"], path, "pcpus", minimum=1)
+
+    if "memory_bytes" not in data:
         raise ValueError(f"{path}: host.memory_bytes must be a positive integer")
+    memory_bytes = _require_int(data["memory_bytes"], path, "memory_bytes", minimum=1)
+
+    reserve_bytes = _require_int(
+        data.get("reserve_bytes", 0), path, "reserve_bytes", minimum=0
+    )
+    if reserve_bytes > memory_bytes:
+        raise ValueError(
+            f"{path}: host.reserve_bytes ({reserve_bytes}) exceeds host.memory_bytes ({memory_bytes})"
+        )
+
+    host_raw = data.get("host", path.stem)
+    if not isinstance(host_raw, str) or not host_raw.strip():
+        raise ValueError(f"{path}: host.host must be a non-empty string")
+    host_name = host_raw
+
+    arch_raw = data.get("arch")
+    if arch_raw is None:
+        arch = None
+    elif isinstance(arch_raw, str):
+        arch = _normalize_arch(arch_raw)
+    else:
+        raise ValueError(f"{path}: host.arch must be a string or null")
 
     clusters_raw = data.get("clusters", {})
+    if not isinstance(clusters_raw, dict):
+        raise ValueError(f"{path}: host.clusters must be an object")
     clusters: dict[str, list[int]] = {}
     for name, value in clusters_raw.items():
+        if not isinstance(name, str) or not name:
+            raise ValueError(f"{path}: cluster names must be non-empty strings")
         if not isinstance(value, list) or not value:
             raise ValueError(f"{path}: cluster {name!r} must be a non-empty list")
-        clusters[str(name)] = [int(item) for item in value]
+        cpu_list: list[int] = []
+        for item in value:
+            pcpu = _require_int(item, path, f"clusters[{name!r}][]")
+            if pcpu < 0 or pcpu >= pcpus:
+                raise ValueError(
+                    f"{path}: cluster {name!r} pCPU {pcpu} is outside 0..{pcpus - 1}"
+                )
+            cpu_list.append(pcpu)
+        clusters[name] = cpu_list
 
     devices_raw = data.get("devices", {})
     if not isinstance(devices_raw, dict):
         raise ValueError(f"{path}: host.devices must be an object")
-    devices = {str(key): dict(value) for key, value in devices_raw.items()}
+    devices: dict[str, dict] = {}
+    for key, value in devices_raw.items():
+        if not isinstance(key, str) or not key:
+            raise ValueError(f"{path}: device paths must be non-empty strings")
+        if not isinstance(value, dict):
+            raise ValueError(f"{path}: host.devices[{key!r}] must be an object")
+        if "type" in value and not isinstance(value["type"], str):
+            raise ValueError(f"{path}: host.devices[{key!r}].type must be a string")
+        devices[key] = dict(value)
 
     asinfo_raw = data.get("asinfo", {})
     if not isinstance(asinfo_raw, dict):
         raise ValueError(f"{path}: host.asinfo must be an object")
-    asinfo = {str(key): dict(value) for key, value in asinfo_raw.items()}
+    asinfo: dict[str, dict] = {}
+    for key, value in asinfo_raw.items():
+        if not isinstance(key, str):
+            raise ValueError(f"{path}: asinfo names must be strings")
+        if not isinstance(value, dict):
+            raise ValueError(f"{path}: host.asinfo[{key!r}] must be an object")
+        entry: dict = {}
+        for field_name, field_value in value.items():
+            if not isinstance(field_name, str):
+                raise ValueError(f"{path}: host.asinfo[{key!r}] keys must be strings")
+            if field_name in {"start", "length"} and field_value is not None:
+                if isinstance(field_value, bool) or not isinstance(
+                    field_value, (str, int)
+                ):
+                    raise ValueError(
+                        f"{path}: host.asinfo[{key!r}].{field_name} must be a string or integer"
+                    )
+            entry[field_name] = field_value
+        asinfo[key] = entry
 
     criticality_raw = data.get("criticality", {})
     if not isinstance(criticality_raw, dict):
         raise ValueError(f"{path}: host.criticality must be an object")
-    criticality = {str(key): str(value) for key, value in criticality_raw.items()}
+    criticality: dict[str, str] = {}
+    for key, value in criticality_raw.items():
+        if not isinstance(key, str):
+            raise ValueError(f"{path}: criticality VM names must be strings")
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(
+                f"{path}: host.criticality[{key!r}] must be a non-empty string"
+            )
+        criticality[key] = value
 
     aps_raw = data.get("aps_partitions", {})
     if not isinstance(aps_raw, dict):
         raise ValueError(f"{path}: host.aps_partitions must be an object")
     aps_partitions: dict[str, dict] = {}
     for key, value in aps_raw.items():
+        if not isinstance(key, str) or not key:
+            raise ValueError(f"{path}: APS partition names must be non-empty strings")
+        if isinstance(value, bool):
+            raise ValueError(
+                f"{path}: host.aps_partitions[{key!r}] must be a number or object"
+            )
         if isinstance(value, (int, float)):
-            aps_partitions[str(key)] = {"budget_percent": float(value)}
+            percent = _require_percent(
+                value, path, f"aps_partitions[{key!r}].budget_percent"
+            )
+            aps_partitions[key] = {"budget_percent": percent}
         elif isinstance(value, dict):
-            aps_partitions[str(key)] = dict(value)
+            if "budget_percent" not in value:
+                raise ValueError(
+                    f"{path}: host.aps_partitions[{key!r}].budget_percent is required"
+                )
+            percent = _require_percent(
+                value["budget_percent"],
+                path,
+                f"aps_partitions[{key!r}].budget_percent",
+            )
+            entry = dict(value)
+            entry["budget_percent"] = percent
+            aps_partitions[key] = entry
         else:
-            raise ValueError(f"{path}: host.aps_partitions[{key!r}] must be a number or object")
-    aps_window_us = int(data.get("aps_window_us", 1000))
-    if aps_window_us <= 0:
-        raise ValueError(f"{path}: host.aps_window_us must be positive")
+            raise ValueError(
+                f"{path}: host.aps_partitions[{key!r}] must be a number or object"
+            )
+
+    aps_window_us = _require_int(
+        data.get("aps_window_us", 1000), path, "aps_window_us", minimum=1
+    )
 
     return Host(
-        name=str(data.get("host", path.stem)),
+        name=host_name,
         pcpus=pcpus,
         memory_bytes=memory_bytes,
-        reserve_bytes=int(data.get("reserve_bytes", 0)),
-        arch=_normalize_arch(data.get("arch")),
+        reserve_bytes=reserve_bytes,
+        arch=arch,
         clusters=clusters,
         devices=devices,
         asinfo=asinfo,

@@ -125,7 +125,7 @@ The following optional evidence requires a QNX Hypervisor host:
 
 ## Scheduling what-if model
 
-The simulator is a design-time model, not a QNX timing claim. It uses the vCPU priority, policy, and affinity set from the configuration plus a periodic workload per vCPU (period, execution time, deadline). It is **tick-based** at 1 µs resolution, not a discrete-event simulator. At each tick it assigns ready vCPUs to pCPUs globally:
+The simulator is a design-time model, not a QNX timing claim. It uses the vCPU priority, policy, and affinity set from the configuration plus a periodic workload per vCPU (period, execution time, deadline), and models QNX Sporadic Server and APS sliding-window budgets. It assigns ready vCPUs to pCPUs globally:
 
 - highest priority first, one vCPU per pCPU;
 - a vCPU stays on its previous pCPU when possible and may migrate within its affinity;
@@ -133,7 +133,7 @@ The simulator is a design-time model, not a QNX timing claim. It uses the vCPU p
 - jobs that complete after the deadline are counted as **late**; jobs with no completion in the horizon are **unfinished**; both are deadline misses;
 - `simulate` exits 2 only for safety-critical misses when a `criticality` map is present.
 
-The model deliberately excludes interrupts, host threads, cache effects, context-switch cost, and the guest scheduler. The report states those limits so the Gantt is read as a placement comparison, not a certificate.
+The model optionally charges context-switch overhead with `--switch-overhead-us`, but deliberately excludes hardware interrupts, host service threads, cache/bus effects, and the guest scheduler. The report states those limits so the Gantt is read as a placement comparison, not a certificate.
 
 Relevant QNX documentation:
 
@@ -171,7 +171,7 @@ This is the system-level gap QVM Guard fills. The optional `qnx/validate-with-qv
 
 ## Verification
 
-- 109 unit tests, including a 1-to-1 failing/passing fixture matrix for all 31 rules, APS/Sporadic/WCRT engine tests, all 4 `init` board scaffolds, local `studio` API, PR Markdown diff, CLI auto-discovery/`explain`, and affinity/migration scenarios.
+- 289 unit tests, including a 1-to-1 failing/passing fixture matrix for all 31 rules, APS/Sporadic/WCRT engine tests, all 4 `init` board scaffolds, local `studio` API, PR Markdown diff, CLI auto-discovery/`explain`, and affinity/migration scenarios.
 - QNX's documented VM configuration example is parsed with zero critical/error/warning findings.
 - Fuzzing: 1,000,000 parser inputs and 10,000 model inputs, 0 crashes (fixed seed).
 - SARIF 2.1.0 output for GitHub Code Scanning.

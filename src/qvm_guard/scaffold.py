@@ -328,6 +328,8 @@ def scaffold_project(
     board: str = "automotive-x86",
     *,
     include_ci: bool = True,
+    force: bool = False,
+    overwrite: bool = False,
 ) -> list[Path]:
     builders = {
         "automotive-x86": _automotive_x86,
@@ -338,14 +340,33 @@ def scaffold_project(
     if board not in builders:
         raise ValueError(f"unknown board profile {board!r}; expected one of {', '.join(BOARD_PROFILES)}")
 
+    if target_dir.exists() and not target_dir.is_dir():
+        raise ValueError(f"target path exists and is not a directory: {target_dir}")
+
     files = builders[board]()
     if include_ci:
         files[".github/workflows/qvm-guard.yml"] = _CI_WORKFLOW
+
+    # Check every destination before creating directories or writing anything so
+    # a refused scaffold never leaves the workspace half-initialized.
+    collisions: list[str] = []
+    for rel in files:
+        path = target_dir / rel
+        if path.exists() or path.is_symlink():
+            collisions.append(rel)
+    if collisions and not (force or overwrite):
+        listing = "\n".join(f"  - {rel}" for rel in sorted(collisions))
+        raise ValueError(
+            "refusing to overwrite existing files (use force=True / --force to replace them):\n"
+            + listing
+        )
 
     written: list[Path] = []
     for rel, content in files.items():
         path = target_dir / rel
         path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists() and path.is_dir():
+            raise ValueError(f"cannot write file over existing directory: {path}")
         path.write_text(content, encoding="utf-8")
         written.append(path)
     return written

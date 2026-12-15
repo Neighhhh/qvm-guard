@@ -1,19 +1,29 @@
 from __future__ import annotations
 
 import difflib
+import hmac
+import inspect
+import ipaddress
 import json
+import os
+import re
+import secrets
+import socket
 import tempfile
 import webbrowser
+from collections.abc import Mapping
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from . import __version__
 from .explain import RULE_DOCS
 from .fixer import write_fixed
 from .host import Host, load_host
 from .model import build_system
+from .parser import tokenize as _tokenize_tokens
 from .report import (
     _render_cpu_topology,
     _render_simulation,
@@ -28,27 +38,328 @@ from .simulation import (
     simulate,
 )
 
+MAX_REQUEST_BODY_BYTES = 10 * 1024 * 1024
+STUDIO_TOKEN_HEADER = "X-QVM-Studio-Token"
+_STUDIO_TOKEN_PLACEHOLDER = "__QVM_STUDIO_TOKEN__"
+_UNSET = object()
+_BLOCKED_INCLUDE_TOKEN = "@_qvm_guard_blocked_include_"
+_ENV_REDACTED_TOKEN = "$env{QVM_GUARD_REDACTED}"
+
+
+class _HttpError(Exception):
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
 
 def _read_workspace_files(workspace: Path) -> tuple[dict[str, str], str | None, str | None]:
     configs: dict[str, str] = {}
     for path in sorted(workspace.glob("*.qvmconf")):
+        if path.is_symlink():
+            continue
         configs[path.name] = path.read_text(encoding="utf-8", errors="replace")
     host_path = workspace / "host.json"
-    host_text = host_path.read_text(encoding="utf-8", errors="replace") if host_path.is_file() else None
+    host_text = (
+        host_path.read_text(encoding="utf-8", errors="replace")
+        if host_path.is_file() and not host_path.is_symlink()
+        else None
+    )
     workloads_path = workspace / "workloads.json"
     workloads_text = (
         workloads_path.read_text(encoding="utf-8", errors="replace")
-        if workloads_path.is_file()
+        if workloads_path.is_file() and not workloads_path.is_symlink()
         else None
     )
     return configs, host_text, workloads_text
 
 
 def _safe_filename(name: str) -> str:
+    if not isinstance(name, str):
+        raise ValueError(f"invalid filename: {name!r}")
     cleaned = Path(name).name
-    if not cleaned or cleaned in {".", ".."} or "/" in name or "\\" in name:
+    if (
+        not cleaned
+        or cleaned in {".", ".."}
+        or "/" in name
+        or "\\" in name
+        or "\x00" in name
+    ):
         raise ValueError(f"invalid filename: {name!r}")
     return cleaned
+
+
+def _resolve_save_target(
+    workspace: Path,
+    raw_name: str,
+    *,
+    allow_new_files: bool = False,
+) -> Path:
+    safe = _safe_filename(raw_name)
+    workspace_root = workspace.resolve()
+    target = workspace_root / safe
+    if target.is_symlink():
+        raise ValueError(f"refusing to write symlink target: {safe!r}")
+    if target.exists():
+        if not target.is_file():
+            raise ValueError(f"refusing to write non-regular file: {safe!r}")
+    elif not allow_new_files:
+        raise ValueError(
+            f"refusing to create new file {safe!r}; create it on disk or enable allow_new_files"
+        )
+    try:
+        resolved = target.resolve(strict=False)
+    except OSError as error:
+        raise ValueError(f"cannot resolve target {safe!r}: {error}") from error
+    if not resolved.is_relative_to(workspace_root):
+        raise ValueError(f"path escapes workspace: {safe!r}")
+    return target
+
+
+def _engine_kwarg_support(function: object, names: tuple[str, ...]) -> dict[str, bool]:
+    try:
+        signature = inspect.signature(function)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return {name: False for name in names}
+    params = signature.parameters
+    accepts_var_keyword = any(
+        param.kind is inspect.Parameter.VAR_KEYWORD for param in params.values()
+    )
+    return {
+        name: accepts_var_keyword or name in params
+        for name in names
+    }
+
+
+def _validate_config_map(value: object, field: str = "configs") -> dict[str, str]:
+    if not isinstance(value, dict):
+        raise ValueError(f"{field} must be a JSON object mapping filenames to text")
+    validated: dict[str, str] = {}
+    for key, content in value.items():
+        if not isinstance(key, str):
+            raise ValueError(f"{field} keys must be strings")
+        if not isinstance(content, str):
+            raise ValueError(f"{field}[{key!r}] must be a string")
+        validated[key] = content
+    return validated
+
+
+def _optional_text(body: Mapping[str, Any], field: str) -> str | None:
+    if field not in body or body[field] is None:
+        return None
+    value = body[field]
+    if not isinstance(value, str):
+        raise ValueError(f"{field} must be a string or null")
+    return value
+
+
+def _optional_int(
+    body: Mapping[str, Any],
+    field: str,
+    *,
+    default: int | None,
+    minimum: int | None = None,
+) -> int | None:
+    if field not in body or body[field] is None:
+        return default
+    value = body[field]
+    if isinstance(value, bool):
+        raise ValueError(f"{field} must be an integer")
+    if isinstance(value, int):
+        parsed = value
+    elif isinstance(value, float):
+        if not os.path.isfinite(value) or not value.is_integer():
+            raise ValueError(f"{field} must be an integer")
+        parsed = int(value)
+    elif isinstance(value, str):
+        if not re.fullmatch(r"[+-]?\d+", value.strip()):
+            raise ValueError(f"{field} must be an integer")
+        parsed = int(value.strip())
+    else:
+        raise ValueError(f"{field} must be an integer")
+    if minimum is not None and parsed < minimum:
+        raise ValueError(f"{field} must be >= {minimum}")
+    return parsed
+
+
+def _run_build_system(
+    qvm_paths: list[Path],
+    host_obj: Host,
+    *,
+    root: Path | None,
+    temp_dir: Path,
+    include_root: Path | None,
+    copied_includes: bool,
+    env: Mapping[str, str] | None,
+):
+    support = _engine_kwarg_support(build_system, ("root", "include_root", "env"))
+    kwargs: dict[str, Any] = {}
+    if support.get("root"):
+        kwargs["root"] = root
+    if support.get("include_root"):
+        if copied_includes or include_root is None:
+            # Includes live in the temporary copy of the workspace; confine
+            # the engine to that copy.
+            kwargs["include_root"] = temp_dir
+        else:
+            kwargs["include_root"] = include_root
+    if support.get("env"):
+        kwargs["env"] = dict(env or {})
+    if support.get("root") or support.get("include_root") or support.get("env"):
+        return build_system(qvm_paths, host_obj, **kwargs)
+    return build_system(qvm_paths, host_obj)
+
+
+def _include_tokens(text: str, path: Path | None) -> list[str]:
+    try:
+        tokens = _tokenize_tokens(text, path)
+    except Exception:  # noqa: BLE001 - fallback tokenizer failure should not crash studio
+        return []
+    found: list[str] = []
+    for token in tokens:
+        if token.quoted:
+            continue
+        if token.value.startswith("@") and len(token.value) > 1:
+            if token.value not in found:
+                found.append(token.value)
+    return found
+
+
+def _relative_include_token(dest_rel: str, target_rel: str) -> str:
+    parent = str(Path(dest_rel).parent.as_posix())
+    if parent == ".":
+        parent = ""
+    rel = os.path.relpath(target_rel, start=parent or ".")
+    return "@" + Path(rel).as_posix()
+
+
+def _resolve_include_target(raw: str, base_dir: Path | None) -> Path:
+    target = Path(raw)
+    if not target.is_absolute() and base_dir is not None:
+        target = base_dir / target
+    try:
+        return target.resolve()
+    except OSError:
+        return target
+
+
+def _populate_temp_workspace(
+    *,
+    temp_dir: Path,
+    configs: dict[str, str],
+    host_text: str | None,
+    workspace_root: Path | None,
+    engine_confines_includes: bool,
+    redact_env: bool,
+) -> tuple[list[Path], Host, bool]:
+    workspace_abs = workspace_root.resolve() if workspace_root is not None else None
+    config_names = {
+        _safe_filename(raw_name): content
+        for raw_name, content in sorted(configs.items())
+    }
+    config_dests = set(config_names)
+    visited_includes: set[str] = set()
+    saw_include = False
+
+    def transform(
+        text: str,
+        *,
+        dest_rel: str,
+        base_dir: Path | None,
+    ) -> str:
+        nonlocal saw_include
+        if redact_env:
+            text = re.sub(r"\$env\{[^}]*\}", _ENV_REDACTED_TOKEN, text)
+        tokens = sorted(_include_tokens(text, base_dir), key=len, reverse=True)
+        for token_value in tokens:
+            raw = token_value[1:]
+            resolved = _resolve_include_target(raw, base_dir)
+            target_rel: Path | None = None
+            if workspace_abs is not None:
+                try:
+                    candidate_rel = resolved.relative_to(workspace_abs)
+                except ValueError:
+                    candidate_rel = None
+                if candidate_rel is None:
+                    # Never allow a workspace config to pull in host files.
+                    text = text.replace(token_value, _BLOCKED_INCLUDE_TOKEN)
+                    continue
+                if resolved.is_file():
+                    saw_include = True
+                    lexical = Path(raw) if Path(raw).is_absolute() else (
+                        base_dir / raw if base_dir is not None else Path(raw)
+                    )
+                    try:
+                        lexical_rel = Path(os.path.abspath(lexical)).relative_to(
+                            workspace_abs
+                        )
+                    except ValueError:
+                        lexical_rel = None
+                    target_rel = (
+                        lexical_rel
+                        if lexical_rel is not None and str(lexical_rel) != "."
+                        else candidate_rel
+                    )
+                    replacement = _relative_include_token(
+                        dest_rel, target_rel.as_posix()
+                    )
+                    if replacement != token_value:
+                        text = text.replace(token_value, replacement)
+                    rel_posix = target_rel.as_posix()
+                    if rel_posix not in config_dests:
+                        dest = temp_dir / target_rel
+                        if rel_posix not in visited_includes:
+                            visited_includes.add(rel_posix)
+                            try:
+                                included_text = resolved.read_text(encoding="utf-8")
+                            except (OSError, UnicodeDecodeError):
+                                included_text = None
+                            if included_text is not None:
+                                nested_base = resolved.parent
+                                transformed = transform(
+                                    included_text,
+                                    dest_rel=rel_posix,
+                                    base_dir=nested_base,
+                                )
+                                if not dest.exists():
+                                    dest.parent.mkdir(parents=True, exist_ok=True)
+                                    dest.write_text(transformed, encoding="utf-8")
+                    continue
+            # Allow references to other in-memory config files written to temp.
+            if not Path(raw).is_absolute():
+                candidate = os.path.normpath(
+                    os.path.join(os.path.dirname(dest_rel), raw)
+                )
+                if not candidate.startswith("..") and candidate in config_names:
+                    saw_include = True
+                    continue
+            if not engine_confines_includes:
+                text = text.replace(token_value, _BLOCKED_INCLUDE_TOKEN)
+        return text
+
+    qvm_paths: list[Path] = []
+    for safe_name, content in sorted(config_names.items()):
+        if not safe_name.endswith(".qvmconf"):
+            continue
+        transformed = transform(
+            content,
+            dest_rel=safe_name,
+            base_dir=workspace_abs,
+        )
+        target = temp_dir / safe_name
+        target.write_text(transformed, encoding="utf-8")
+        qvm_paths.append(target)
+
+    if not qvm_paths:
+        raise ValueError("workspace contains no .qvmconf files")
+
+    if host_text and host_text.strip():
+        host_file = temp_dir / "host.json"
+        host_file.write_text(host_text, encoding="utf-8")
+        host_obj = load_host(host_file)
+    else:
+        host_obj = load_host(None)
+    return qvm_paths, host_obj, saw_include
 
 
 def _unified_diff_map(baseline: dict[str, str], current: dict[str, str]) -> str:
@@ -78,35 +389,45 @@ def analyze_workspace_payload(
     host_text: str | None = None,
     workloads_text: str | None = None,
     baseline_configs: dict[str, str] | None = None,
+    baseline_host_text: Any = _UNSET,
+    baseline_workloads_text: Any = _UNSET,
     root: Path | None = None,
+    include_root: Path | None = None,
+    env: Mapping[str, str] | None = None,
     rr_quantum_us: int = DEFAULT_RR_QUANTUM_US,
     aps_window_us: int | None = None,
     switch_overhead_us: int = 0,
 ) -> dict[str, Any]:
     """Run the real Python QVM Guard engine on in-memory studio files."""
+    configs = _validate_config_map(configs, "configs")
+    if host_text is not None and not isinstance(host_text, str):
+        raise ValueError("host_text must be a string or null")
+    if workloads_text is not None and not isinstance(workloads_text, str):
+        raise ValueError("workloads_text must be a string or null")
+    include_base = include_root if include_root is not None else root
+    support = _engine_kwarg_support(build_system, ("include_root", "env"))
+    engine_confines = support.get("include_root", False)
+    engine_env = support.get("env", False)
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
-        qvm_paths: list[Path] = []
-        for raw_name, content in sorted(configs.items()):
-            safe = _safe_filename(raw_name)
-            if not safe.endswith(".qvmconf"):
-                continue
-            target = tmp_dir / safe
-            target.write_text(content, encoding="utf-8")
-            qvm_paths.append(target)
+        qvm_paths, host_obj, copied_includes = _populate_temp_workspace(
+            temp_dir=tmp_dir,
+            configs=configs,
+            host_text=host_text,
+            workspace_root=include_base,
+            engine_confines_includes=engine_confines,
+            redact_env=not engine_env,
+        )
 
-        if not qvm_paths:
-            raise ValueError("workspace contains no .qvmconf files")
-
-        host_obj: Host
-        if host_text and host_text.strip():
-            host_file = tmp_dir / "host.json"
-            host_file.write_text(host_text, encoding="utf-8")
-            host_obj = load_host(host_file)
-        else:
-            host_obj = load_host(None)
-
-        system = build_system(qvm_paths, host_obj, root=root)
+        system = _run_build_system(
+            qvm_paths,
+            host_obj,
+            root=root,
+            temp_dir=tmp_dir,
+            include_root=include_base,
+            copied_includes=copied_includes,
+            env=env if env is not None else {},
+        )
         raw_findings = lint(system)
         findings, suppressed = apply_suppressions(system, raw_findings)
 
@@ -125,7 +446,17 @@ def analyze_workspace_payload(
             )
 
         summary = summarize(findings)
-        diff_text = _unified_diff_map(baseline_configs or configs, configs)
+        baseline_map = dict(baseline_configs if baseline_configs is not None else configs)
+        current_map = dict(configs)
+        if baseline_host_text is not _UNSET:
+            baseline_map["host.json"] = baseline_host_text or "" if baseline_host_text is not None else ""
+            current_map["host.json"] = host_text or ""
+        if baseline_workloads_text is not _UNSET:
+            baseline_map["workloads.json"] = (
+                baseline_workloads_text or "" if baseline_workloads_text is not None else ""
+            )
+            current_map["workloads.json"] = workloads_text or ""
+        diff_text = _unified_diff_map(baseline_map, current_map)
 
         return {
             "version": __version__,
@@ -166,39 +497,70 @@ def preview_workspace_fix(
     host_text: str | None = None,
     strategy: str = "isolate",
     root: Path | None = None,
+    include_root: Path | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Run the real Python fixer in dry-run mode and return patched files + diff."""
+    configs = _validate_config_map(configs, "configs")
+    if host_text is not None and not isinstance(host_text, str):
+        raise ValueError("host_text must be a string or null")
+    include_base = include_root if include_root is not None else root
+    support = _engine_kwarg_support(build_system, ("include_root", "env"))
+    engine_confines = support.get("include_root", False)
+    engine_env = support.get("env", False)
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
-        qvm_paths: list[Path] = []
-        for raw_name, content in sorted(configs.items()):
-            safe = _safe_filename(raw_name)
-            if not safe.endswith(".qvmconf"):
-                continue
-            target = tmp_dir / safe
-            target.write_text(content, encoding="utf-8")
-            qvm_paths.append(target)
+        qvm_paths, host_obj, copied_includes = _populate_temp_workspace(
+            temp_dir=tmp_dir,
+            configs=configs,
+            host_text=host_text,
+            workspace_root=include_base,
+            engine_confines_includes=engine_confines,
+            redact_env=not engine_env,
+        )
 
-        if not qvm_paths:
-            raise ValueError("workspace contains no .qvmconf files")
-
-        if host_text and host_text.strip():
-            host_file = tmp_dir / "host.json"
-            host_file.write_text(host_text, encoding="utf-8")
-            host_obj = load_host(host_file)
-        else:
-            host_obj = load_host(None)
-
-        system = build_system(qvm_paths, host_obj, root=root)
+        system = _run_build_system(
+            qvm_paths,
+            host_obj,
+            root=root,
+            temp_dir=tmp_dir,
+            include_root=include_base,
+            copied_includes=copied_includes,
+            env=env if env is not None else {},
+        )
         result = write_fixed(system, None, strategy=strategy, dry_run=True)
         merged = dict(configs)
         merged.update(result.patched_files)
+        remaining = result.remaining
+        if any(parsed.included_files for parsed in system.parsed_files):
+            # Re-evaluate patched configs together with workspace-local include
+            # files in our own confined temporary copy.
+            verify_dir = tmp_dir / "verify"
+            verify_dir.mkdir(exist_ok=True)
+            vpaths, vhost, vcopied = _populate_temp_workspace(
+                temp_dir=verify_dir,
+                configs=merged,
+                host_text=host_text,
+                workspace_root=include_base,
+                engine_confines_includes=engine_confines,
+                redact_env=not engine_env,
+            )
+            verified = _run_build_system(
+                vpaths,
+                vhost,
+                root=root,
+                temp_dir=verify_dir,
+                include_root=include_base,
+                copied_includes=vcopied,
+                env=env if env is not None else {},
+            )
+            remaining = lint(verified)
         return {
             "strategy": strategy,
             "applied": result.applied,
             "diff": result.diff_text,
             "configs": merged,
-            "remaining_summary": summarize(result.remaining),
+            "remaining_summary": summarize(remaining),
         }
 
 
@@ -207,6 +569,8 @@ _STUDIO_HTML = """<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="qvm-studio-token" content="__QVM_STUDIO_TOKEN__">
+<meta name="csrf-token" content="__QVM_STUDIO_TOKEN__">
 <title>QVM Guard Studio — Local QNX Hypervisor Workbench</title>
 <style>
 :root {
@@ -353,7 +717,7 @@ tr:last-child td { border-bottom:none; }
     <textarea id="editor" class="editor" spellcheck="false"></textarea>
     <div class="sim-controls">
       <label>RR quantum (µs)<input id="inp-rr" type="number" value="4000" min="1"></label>
-      <label>APS window (µs)<input id="inp-aps" type="number" value="1000" min="1"></label>
+      <label>APS window (µs)<input id="inp-aps" type="number" min="1"></label>
       <label>Switch cost (µs)<input id="inp-sw" type="number" value="0" min="0"></label>
     </div>
   </aside>
@@ -381,11 +745,17 @@ tr:last-child td { border-bottom:none; }
 
 <script>
 (() => {
-  let state = { configs: {}, host_text: "", workloads_text: "", baseline: {}, activeFile: "", rules: {} };
+  let state = { configs: {}, host_text: null, workloads_text: null, baseline: {}, activeFile: "", rules: {} };
   let timer = null;
 
   const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;" }[c]));
   const setStatus = (msg) => { document.getElementById("status-msg").textContent = msg; };
+  const STUDIO_TOKEN = "__QVM_STUDIO_TOKEN__";
+  const studioToken = document.querySelector('meta[name="qvm-studio-token"]')?.content || STUDIO_TOKEN;
+  const postHeaders = () => ({
+    "Content-Type": "application/json",
+    "X-QVM-Studio-Token": studioToken,
+  });
 
   function allFileNames() {
     const names = Object.keys(state.configs).sort();
@@ -481,7 +851,7 @@ tr:last-child td { border-bottom:none; }
     try {
       const res = await fetch("/api/analyze", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: postHeaders(),
         body: JSON.stringify({
           configs: state.configs,
           host_text: state.host_text,
@@ -504,14 +874,27 @@ tr:last-child td { border-bottom:none; }
     setStatus("Loading workspace…");
     const res = await fetch("/api/state");
     const data = await res.json();
-    state.configs = data.configs;
-    state.host_text = data.host_text;
-    state.workloads_text = data.workloads_text;
+    state.configs = data.configs || {};
+    state.host_text = data.host_text ?? null;
+    state.workloads_text = data.workloads_text ?? null;
     document.getElementById("ws-label").textContent = data.workspace_name || data.workspace;
     document.getElementById("ws-label").title = data.workspace;
     renderTabs();
-    renderAnalysis(data.analysis);
-    setStatus("Loaded");
+    const apsInput = document.getElementById("inp-aps");
+    const hostApsWindow = (data.analysis && data.analysis.host) ? data.analysis.host.aps_window_us : null;
+    if (hostApsWindow && document.activeElement !== apsInput) apsInput.value = hostApsWindow;
+    if (data.analysis) {
+      renderAnalysis(data.analysis);
+      setStatus("Loaded");
+    } else {
+      const message = data.error || (Array.isArray(data.errors) ? data.errors.join("; ") : "") || "Workspace analysis failed";
+      document.getElementById("verdict").innerHTML = `<div class="verdict bad"><div class="verdict-row"><b>Workspace error:</b><span>${esc(message)}</span></div><div class="muted small">Fix host.json / workloads.json and re-analyze; your file contents are loaded in the editor.</div></div>`;
+      ["pane-schedule", "pane-findings", "pane-topology", "pane-memory"].forEach((id) => {
+        document.getElementById(id).innerHTML = "";
+      });
+      document.getElementById("diff-box").textContent = "No changes vs disk.";
+      setStatus("Error: " + message);
+    }
   }
 
   document.getElementById("editor").addEventListener("input", (e) => {
@@ -528,7 +911,7 @@ tr:last-child td { border-bottom:none; }
     setStatus("Computing " + strategy + " fix…");
     const res = await fetch("/api/fix", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: postHeaders(),
       body: JSON.stringify({ configs: state.configs, host_text: state.host_text, strategy }),
     });
     const data = await res.json();
@@ -542,7 +925,7 @@ tr:last-child td { border-bottom:none; }
     setStatus("Saving…");
     const res = await fetch("/api/save", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: postHeaders(),
       body: JSON.stringify({
         configs: state.configs,
         host_text: state.host_text,
@@ -568,123 +951,453 @@ tr:last-child td { border-bottom:none; }
 """
 
 
-def serve_studio(
+def _render_studio_html(token: str) -> str:
+    return _STUDIO_HTML.replace(_STUDIO_TOKEN_PLACEHOLDER, token)
+
+
+def _is_ipv6_bind(host: str) -> bool:
+    stripped = host.strip().strip("[]")
+    try:
+        return ipaddress.ip_address(stripped).version == 6
+    except ValueError:
+        return ":" in stripped
+
+
+def _allowed_studio_hostnames(host: str, allow_remote: bool) -> set[str] | None:
+    raw = host.strip()
+    if not raw:
+        raise ValueError("studio bind host must not be empty")
+    host_only = raw.strip("[]").lower()
+    try:
+        address = ipaddress.ip_address(host_only)
+        is_loopback = address.is_loopback
+        is_wildcard = address.is_unspecified
+    except ValueError:
+        is_loopback = host_only == "localhost"
+        is_wildcard = False
+    if not is_loopback and not allow_remote:
+        raise ValueError(
+            f"studio refuses to bind non-loopback address {host!r}; "
+            "use 127.0.0.1/::1/localhost or enable allow_remote explicitly"
+        )
+    if is_loopback:
+        allowed = {host_only, "localhost"}
+        if host_only == "localhost":
+            allowed.update({"127.0.0.1", "::1"})
+        return allowed
+    if is_wildcard or host_only in {"0.0.0.0", "::"}:
+        # Explicit remote bind: hostnames vary with deployment, but the CSRF
+        # token and Origin/Referer checks still apply.
+        return None
+    return {host_only}
+
+
+def _parse_host_header(value: str | None) -> tuple[str, int | None] | None:
+    if not value:
+        return None
+    raw = value.strip()
+    if not raw:
+        return None
+    hostname: str
+    port: int | None = None
+    if raw.startswith("["):
+        end = raw.find("]")
+        if end < 0:
+            return None
+        hostname = raw[1:end].strip().lower()
+        rest = raw[end + 1 :]
+        if not hostname:
+            return None
+        if rest:
+            if not rest.startswith(":"):
+                return None
+            port_text = rest[1:]
+            if not port_text.isdigit():
+                return None
+            port = int(port_text)
+    elif raw.count(":") == 1:
+        hostname, port_text = raw.rsplit(":", 1)
+        hostname = hostname.strip().lower()
+        if not hostname or not port_text.isdigit():
+            return None
+        port = int(port_text)
+    elif raw.count(":") > 1:
+        try:
+            ipaddress.ip_address(raw)
+        except ValueError:
+            return None
+        hostname = raw.lower()
+    else:
+        hostname = raw.lower()
+    if any(char in hostname for char in " \t\r\n/@\\"):
+        return None
+    return hostname, port
+
+
+def _host_header_allowed(
+    value: str | None,
+    allowed_hostnames: set[str] | None,
+    expected_port: int,
+) -> bool:
+    parsed = _parse_host_header(value)
+    if parsed is None:
+        return False
+    hostname, port = parsed
+    if allowed_hostnames is not None and hostname not in allowed_hostnames:
+        return False
+    if port is not None and port != expected_port:
+        return False
+    return True
+
+
+def _origin_allowed(
+    value: str | None,
+    allowed_hostnames: set[str] | None,
+    expected_port: int,
+) -> bool:
+    if not value:
+        return False
+    try:
+        parts = urlsplit(value.strip())
+        scheme = parts.scheme.lower()
+        if scheme not in {"http", "https"} or not parts.hostname:
+            return False
+        port = parts.port
+    except ValueError:
+        return False
+    hostname = parts.hostname.lower()
+    if allowed_hostnames is not None and hostname not in allowed_hostnames:
+        return False
+    if port is None:
+        default_port = 443 if scheme == "https" else 80
+        return default_port == expected_port
+    return port == expected_port
+
+
+class _StudioHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+class _StudioIPv6HTTPServer(_StudioHTTPServer):
+    address_family = socket.AF_INET6
+
+
+class _StudioSecurityState:
+    def __init__(
+        self,
+        workspace: Path,
+        token: str,
+        allowed_hostnames: set[str] | None,
+        allow_new_files: bool,
+    ) -> None:
+        self.workspace = workspace
+        self.token = token
+        self.allowed_hostnames = allowed_hostnames
+        self.allow_new_files = allow_new_files
+
+
+def create_studio_server(
     workspace: Path,
     *,
     host: str = "127.0.0.1",
     port: int = 8765,
-    open_browser: bool = True,
-) -> int:
-    workspace = workspace.resolve()
+    allow_remote: bool = False,
+    allow_new_files: bool = False,
+) -> ThreadingHTTPServer:
+    workspace = Path(workspace).resolve()
     if not workspace.is_dir():
         raise FileNotFoundError(f"studio requires a directory: {workspace}")
+    if isinstance(port, bool) or not isinstance(port, int) or not (0 <= port <= 65535):
+        raise ValueError(f"invalid studio port: {port!r}")
+    allowed_hostnames = _allowed_studio_hostnames(host, allow_remote)
+    token = secrets.token_urlsafe(32)
+    security = _StudioSecurityState(workspace, token, allowed_hostnames, allow_new_files)
 
     class StudioHandler(BaseHTTPRequestHandler):
+        server: _StudioHTTPServer
+
         def log_message(self, format: str, *args) -> None:  # noqa: A002
             return
+
+        @property
+        def _security(self) -> _StudioSecurityState:
+            return self.server.studio_security  # type: ignore[attr-defined]
 
         def _send_json(self, payload: dict[str, Any], status: int = 200) -> None:
             raw = json.dumps(payload).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
             self.wfile.write(raw)
 
+        def _reject(self, status: int, message: str) -> None:
+            raise _HttpError(status, message)
+
+        def _check_host(self) -> None:
+            if not _host_header_allowed(
+                self.headers.get("Host"),
+                self._security.allowed_hostnames,
+                self.server.server_address[1],
+            ):
+                self._reject(403, "invalid Host header")
+
+        def _check_post_security(self) -> None:
+            self._check_host()
+            content_type = self.headers.get("Content-Type", "")
+            media_type = content_type.split(";", 1)[0].strip().lower()
+            if media_type != "application/json":
+                self._reject(415, "Content-Type must be application/json")
+            token = self.headers.get(STUDIO_TOKEN_HEADER, "")
+            if not isinstance(token, str) or not hmac.compare_digest(
+                token, self._security.token
+            ):
+                self._reject(403, f"invalid or missing {STUDIO_TOKEN_HEADER} header")
+            expected_port = self.server.server_address[1]
+            origin = self.headers.get("Origin")
+            if origin is not None and not _origin_allowed(
+                origin, self._security.allowed_hostnames, expected_port
+            ):
+                self._reject(403, "Origin header is not allowed")
+            referer = self.headers.get("Referer")
+            if referer is not None and not _origin_allowed(
+                referer, self._security.allowed_hostnames, expected_port
+            ):
+                self._reject(403, "Referer header is not allowed")
+
         def _read_json(self) -> dict[str, Any]:
-            length = int(self.headers.get("Content-Length", "0"))
+            if self.headers.get("Transfer-Encoding"):
+                self._reject(400, "chunked request bodies are not supported")
+            raw_length = self.headers.get("Content-Length")
+            if raw_length is None:
+                length = 0
+            else:
+                try:
+                    length = int(raw_length)
+                except ValueError:
+                    self._reject(400, "invalid Content-Length header")
+                if length < 0:
+                    self._reject(400, "invalid Content-Length header")
+            if length > MAX_REQUEST_BODY_BYTES:
+                self._reject(
+                    413,
+                    f"request body exceeds {MAX_REQUEST_BODY_BYTES} byte limit",
+                )
             raw = self.rfile.read(length) if length > 0 else b"{}"
-            return json.loads(raw.decode("utf-8"))
+            if length > 0 and len(raw) != length:
+                self._reject(400, "incomplete request body")
+            try:
+                text = raw.decode("utf-8")
+            except UnicodeDecodeError as error:
+                self._reject(400, f"request body is not valid UTF-8: {error}")
+            try:
+                payload = json.loads(text)
+            except json.JSONDecodeError as error:
+                self._reject(400, f"invalid JSON body: {error}")
+            if not isinstance(payload, dict):
+                self._reject(400, "request body must be a JSON object")
+            return payload
 
         def do_GET(self) -> None:  # noqa: N802
-            if self.path in {"/", "/index.html"}:
-                raw = _STUDIO_HTML.encode("utf-8")
+            try:
+                self._check_host()
+            except _HttpError as exc:
+                self._send_json({"error": exc.message}, status=exc.status)
+                return
+            path = urlsplit(self.path).path
+            if path in {"/", "/index.html"}:
+                raw = _render_studio_html(self._security.token).encode("utf-8")
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("X-Frame-Options", "DENY")
                 self.end_headers()
                 self.wfile.write(raw)
                 return
 
-            if self.path == "/api/state":
+            if path == "/api/state":
+                configs: dict[str, str] = {}
+                host_text: str | None = None
+                workloads_text: str | None = None
+                analysis: dict[str, Any] | None = None
+                error: str | None = None
                 try:
-                    configs, host_text, workloads_text = _read_workspace_files(workspace)
+                    configs, host_text, workloads_text = _read_workspace_files(
+                        self._security.workspace
+                    )
                     analysis = analyze_workspace_payload(
                         configs=configs,
                         host_text=host_text,
                         workloads_text=workloads_text,
                         baseline_configs=configs,
-                        root=workspace,
-                    )
-                    self._send_json(
-                        {
-                            "workspace": str(workspace),
-                            "workspace_name": workspace.name,
-                            "configs": configs,
-                            "host_text": host_text,
-                            "workloads_text": workloads_text,
-                            "analysis": analysis,
-                        }
+                        baseline_host_text=host_text,
+                        baseline_workloads_text=workloads_text,
+                        root=self._security.workspace,
+                        include_root=self._security.workspace,
+                        env={},
                     )
                 except Exception as exc:  # noqa: BLE001
-                    self._send_json({"error": str(exc)}, status=400)
+                    error = str(exc) or exc.__class__.__name__
+                payload: dict[str, Any] = {
+                    "workspace": str(self._security.workspace),
+                    "workspace_name": self._security.workspace.name,
+                    "configs": configs,
+                    "host_text": host_text,
+                    "workloads_text": workloads_text,
+                    "analysis": analysis,
+                    "errors": [error] if error else [],
+                }
+                if error:
+                    payload["error"] = error
+                self._send_json(payload, status=200)
                 return
 
             self.send_error(HTTPStatus.NOT_FOUND)
 
         def do_POST(self) -> None:  # noqa: N802
             try:
+                self._check_post_security()
                 body = self._read_json()
-                baseline_configs, _, _ = _read_workspace_files(workspace)
-                if self.path == "/api/analyze":
+                path = urlsplit(self.path).path
+                workspace = self._security.workspace
+                if path == "/api/analyze":
+                    configs = _validate_config_map(body.get("configs", {}), "configs")
+                    host_text = _optional_text(body, "host_text")
+                    workloads_text = _optional_text(body, "workloads_text")
+                    rr_quantum_us = _optional_int(
+                        body,
+                        "rr_quantum_us",
+                        default=DEFAULT_RR_QUANTUM_US,
+                        minimum=1,
+                    )
+                    aps_window_us = _optional_int(
+                        body,
+                        "aps_window_us",
+                        default=None,
+                        minimum=1,
+                    )
+                    switch_overhead_us = _optional_int(
+                        body,
+                        "switch_overhead_us",
+                        default=0,
+                        minimum=0,
+                    )
+                    baseline_configs, baseline_host, baseline_workloads = (
+                        _read_workspace_files(workspace)
+                    )
                     analysis = analyze_workspace_payload(
-                        configs=body.get("configs", {}),
-                        host_text=body.get("host_text"),
-                        workloads_text=body.get("workloads_text"),
+                        configs=configs,
+                        host_text=host_text,
+                        workloads_text=workloads_text,
                         baseline_configs=baseline_configs,
+                        baseline_host_text=baseline_host,
+                        baseline_workloads_text=baseline_workloads,
                         root=workspace,
-                        rr_quantum_us=int(body.get("rr_quantum_us", DEFAULT_RR_QUANTUM_US)),
-                        aps_window_us=int(body["aps_window_us"]) if body.get("aps_window_us") else None,
-                        switch_overhead_us=int(body.get("switch_overhead_us", 0)),
+                        include_root=workspace,
+                        env={},
+                        rr_quantum_us=rr_quantum_us or DEFAULT_RR_QUANTUM_US,
+                        aps_window_us=aps_window_us,
+                        switch_overhead_us=switch_overhead_us or 0,
                     )
                     self._send_json(analysis)
                     return
 
-                if self.path == "/api/fix":
+                if path == "/api/fix":
+                    configs = _validate_config_map(body.get("configs", {}), "configs")
+                    host_text = _optional_text(body, "host_text")
+                    strategy_value = body.get("strategy", "isolate")
+                    if not isinstance(strategy_value, str) or not strategy_value.strip():
+                        raise ValueError("strategy must be a non-empty string")
                     preview = preview_workspace_fix(
-                        configs=body.get("configs", {}),
-                        host_text=body.get("host_text"),
-                        strategy=str(body.get("strategy", "isolate")),
+                        configs=configs,
+                        host_text=host_text,
+                        strategy=strategy_value,
                         root=workspace,
+                        include_root=workspace,
+                        env={},
                     )
                     self._send_json(preview)
                     return
 
-                if self.path == "/api/save":
-                    saved: list[str] = []
-                    for raw_name, content in (body.get("configs") or {}).items():
+                if path == "/api/save":
+                    configs = _validate_config_map(body.get("configs", {}), "configs")
+                    host_text = _optional_text(body, "host_text")
+                    workloads_text = _optional_text(body, "workloads_text")
+                    pending: list[tuple[Path, str, str]] = []
+                    for raw_name, content in sorted(configs.items()):
                         safe = _safe_filename(raw_name)
                         if not safe.endswith(".qvmconf"):
                             continue
-                        (workspace / safe).write_text(str(content), encoding="utf-8")
-                        saved.append(safe)
-                    if body.get("host_text") is not None:
-                        (workspace / "host.json").write_text(str(body["host_text"]), encoding="utf-8")
-                        saved.append("host.json")
-                    if body.get("workloads_text") is not None:
-                        (workspace / "workloads.json").write_text(
-                            str(body["workloads_text"]), encoding="utf-8"
+                        target = _resolve_save_target(
+                            workspace,
+                            safe,
+                            allow_new_files=self._security.allow_new_files,
                         )
-                        saved.append("workloads.json")
+                        pending.append((target, safe, content))
+                    if host_text is not None:
+                        target = _resolve_save_target(
+                            workspace,
+                            "host.json",
+                            allow_new_files=self._security.allow_new_files,
+                        )
+                        pending.append((target, "host.json", host_text))
+                    if workloads_text is not None:
+                        target = _resolve_save_target(
+                            workspace,
+                            "workloads.json",
+                            allow_new_files=self._security.allow_new_files,
+                        )
+                        pending.append((target, "workloads.json", workloads_text))
+                    saved: list[str] = []
+                    for target, name, content in pending:
+                        target.write_text(content, encoding="utf-8")
+                        saved.append(name)
                     self._send_json({"saved": saved})
                     return
 
                 self.send_error(HTTPStatus.NOT_FOUND)
+            except _HttpError as exc:
+                self._send_json({"error": exc.message}, status=exc.status)
             except Exception as exc:  # noqa: BLE001
                 self._send_json({"error": str(exc)}, status=400)
 
-    server = ThreadingHTTPServer((host, port), StudioHandler)
-    url = f"http://{host}:{server.server_address[1]}/"
+    server_cls = _StudioIPv6HTTPServer if _is_ipv6_bind(host) else _StudioHTTPServer
+    bind_host = host.strip()
+    if bind_host.startswith("[") and bind_host.endswith("]"):
+        bind_host = bind_host[1:-1]
+    server = server_cls((bind_host, port), StudioHandler)
+    server.studio_security = security  # type: ignore[attr-defined]
+    server.studio_token = token  # type: ignore[attr-defined]
+    return server
+
+
+def serve_studio(
+    workspace: Path,
+    *,
+    host: str = "127.0.0.1",
+    port: int = 8765,
+    open_browser: bool = True,
+    allow_remote: bool = False,
+    allow_new_files: bool = False,
+) -> int:
+    workspace = workspace.resolve()
+    server = create_studio_server(
+        workspace,
+        host=host,
+        port=port,
+        allow_remote=allow_remote,
+        allow_new_files=allow_new_files,
+    )
+    display_host = host.strip()
+    if display_host.startswith("[") and display_host.endswith("]"):
+        display_host = display_host[1:-1]
+    url_host = f"[{display_host}]" if ":" in display_host else display_host
+    url = f"http://{url_host}:{server.server_address[1]}/"
     print(f"QVM Guard Studio running at {url}")
     print(f"Workspace: {workspace}")
     print("Press Ctrl+C to stop.")

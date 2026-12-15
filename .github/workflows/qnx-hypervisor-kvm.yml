@@ -6,6 +6,11 @@ name: qnx-hypervisor-kvm
 # (or short-lived signed) URL for qnx-hv-host.tgz.
 on:
   workflow_dispatch:
+    inputs:
+      host_image_sha256:
+        description: "Optional expected SHA-256 of qnx-hv-host.tgz (overrides secret QNX_HOST_IMAGE_SHA256)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -16,7 +21,7 @@ jobs:
     timeout-minutes: 20
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Enable /dev/kvm
         run: |
@@ -44,6 +49,7 @@ jobs:
         env:
           QNX_HOST_IMAGE_URL: ${{ secrets.QNX_HOST_IMAGE_URL }}
           QNX_HOST_IMAGE_TOKEN: ${{ secrets.QNX_HOST_IMAGE_TOKEN }}
+          QNX_HOST_IMAGE_SHA256: ${{ inputs.host_image_sha256 || secrets.QNX_HOST_IMAGE_SHA256 }}
         run: |
           if [ -z "$QNX_HOST_IMAGE_URL" ]; then
             echo "Set repository secret QNX_HOST_IMAGE_URL to a private URL for qnx-hv-host.tgz." >&2
@@ -56,6 +62,17 @@ jobs:
               "$QNX_HOST_IMAGE_URL" -o /tmp/qnx-hv/qnx-hv-host.tgz
           else
             curl -fsSL "$QNX_HOST_IMAGE_URL" -o /tmp/qnx-hv/qnx-hv-host.tgz
+          fi
+          expected=$(printf '%s' "${QNX_HOST_IMAGE_SHA256:-}" | tr -d '[:space:]' | tr 'A-F' 'a-f')
+          if [ -n "$expected" ]; then
+            actual=$(sha256sum /tmp/qnx-hv/qnx-hv-host.tgz | awk '{print $1}')
+            if [ "$actual" != "$expected" ]; then
+              echo "::error::SHA-256 mismatch for qnx-hv-host.tgz: expected $expected, got $actual" >&2
+              exit 1
+            fi
+            echo "Verified SHA-256 checksum for qnx-hv-host.tgz"
+          else
+            echo "::warning::No QNX_HOST_IMAGE_SHA256 supplied; tarball integrity not verified"
           fi
           tar -xzf /tmp/qnx-hv/qnx-hv-host.tgz -C /tmp/qnx-hv
           find /tmp/qnx-hv -maxdepth 3 -type f | head -30
@@ -82,7 +99,11 @@ jobs:
           done
           kill "$qemu_pid" 2>/dev/null || true
           wait "$qemu_pid" 2>/dev/null || true
-          cat qnx-host.out
+          if [ -f qnx-host.out ]; then
+            cat qnx-host.out
+          else
+            echo "qnx-host.out was not created" >&2
+          fi
           if [ "$found" -ne 1 ]; then
             echo "QVM CHECK block not found" >&2
             exit 1
@@ -90,7 +111,8 @@ jobs:
 
       - name: Upload transcript
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: qnx-hypervisor-transcript
           path: /tmp/qnx-hv/host/qnx-host.out
+          if-no-files-found: warn

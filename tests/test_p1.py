@@ -217,15 +217,6 @@ class NewRuleTests(unittest.TestCase):
             return lint(system)
 
     def test_aps_same_partition_collision_is_error(self) -> None:
-        findings = self.lint_text(
-            """
-            system safety-vm
-            ram 0,1G
-            cpu cluster _cpu-0 sched 10
-                partition shared
-            """
-        )
-        # Add a second VM file would be needed for a shared pCPU; use two files.
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             host_path = write_host(root)
@@ -242,7 +233,6 @@ class NewRuleTests(unittest.TestCase):
             system = build_system(sorted(root.glob("*.qvmconf")), load_host(host_path), root)
             rules = [f for f in lint(system) if f.rule_id == "QVM030"]
             self.assertTrue(any(f.severity == "error" and "shared" in f.message for f in rules))
-        self.assertIsInstance(findings, list)
 
     def test_peer_rules_cover_dangling_one_sided_and_host_collision(self) -> None:
         findings = self.lint_text(
@@ -380,10 +370,6 @@ class DiffAndDryrunTests(unittest.TestCase):
             self.assertIn("Per-VM qvm dryrun", html)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class InteractiveAndCodelabTests(unittest.TestCase):
     def test_interactive_demo_features(self) -> None:
         html = (REPO_ROOT / "docs" / "interactive.html").read_text(encoding="utf-8")
@@ -426,3 +412,7 @@ class InteractiveAndCodelabTests(unittest.TestCase):
         self.assertIn("IIIS", stream_text)
         self.assertIn("SARIF results", stream_text)
         self.assertIn("--- examples/mixed-criticality/infotainment.qvmconf", stream_text)
+
+
+if __name__ == "__main__":
+    unittest.main()

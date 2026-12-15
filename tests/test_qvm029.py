@@ -85,6 +85,47 @@ class GuestMemoryConflictTests(unittest.TestCase):
         )
         self.assertFalse(any(f.rule_id == "QVM029" for f in findings))
 
+    def test_x86_io_port_vdevs_are_exempt_from_guest_memory_conflicts(self) -> None:
+        findings = lint_body(
+            """
+            system vm
+            ram 0,1G
+            cpu
+            vdev 8259
+                loc 0x20
+            vdev ser8250
+                loc 0x3f8
+            vdev timer8254
+                loc 0x40
+            vdev mc146818
+                loc 0x70
+            vdev pckeyboard
+                loc 0x60
+            """
+        )
+        self.assertFalse(any(f.rule_id == "QVM029" for f in findings))
+
+    def test_vdev_vs_pass_and_pass_vs_pass_guest_mmio_conflicts(self) -> None:
+        findings = lint_body(
+            """
+            system vm
+            ram 0,1G
+            cpu
+            vdev ioapic
+                loc 0x50000000
+            pass
+                loc mem:0x50000000,0x1000=0xfe000000
+            pass
+                loc mem:0x50000800,0x1000=0xfe100000
+            """
+        )
+        qvm029 = [f for f in findings if f.rule_id == "QVM029"]
+        self.assertTrue(qvm029)
+        combined = " ".join(f.message for f in qvm029)
+        self.assertNotIn("mem:mem:", combined)
+        self.assertTrue(any("vdev ioapic" in f.message and "pass loc" in f.message for f in qvm029))
+        self.assertTrue(any("overlaps pass loc" in f.message for f in qvm029))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -52,6 +52,43 @@ class MmioTests(unittest.TestCase):
         )
         self.assertFalse(any(finding.rule_id == "QVM011" for finding in findings))
 
+    def test_nested_and_point_separated_overlaps_are_flagged(self) -> None:
+        nested = self._lint(
+            """
+            system mmio-vm
+            ram 0,1G
+            load /vm/images/a.ifs
+            cpu
+            vdev wide
+                loc 0x1000,0x1000
+            vdev inner
+                loc 0x1100,0x100
+            vdev later
+                loc 0x1800,0x100
+            """
+        )
+        self.assertEqual(
+            len([finding for finding in nested if finding.rule_id == "QVM011"]), 2
+        )
+
+        point = self._lint(
+            """
+            system mmio-vm
+            ram 0,1G
+            load /vm/images/a.ifs
+            cpu
+            vdev wide
+                loc 0x1000,0x1000
+            vdev point
+                loc 0x1200
+            vdev later
+                loc 0x1800,0x100
+            """
+        )
+        messages = [finding.message for finding in point if finding.rule_id == "QVM011"]
+        self.assertEqual(len(messages), 2)
+        self.assertTrue(any("wide" in message and "later" in message for message in messages))
+
 
 if __name__ == "__main__":
     unittest.main()

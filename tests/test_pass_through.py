@@ -340,6 +340,105 @@ class PassThroughTests(unittest.TestCase):
         self.assertIn("QVM028", rules)
         self.assertNotIn("QVM009", rules)
 
+    def test_host_attrs_are_stripped_from_pass_loc_and_intr(self) -> None:
+        system = lint_bodies(
+            [
+                (
+                    "a.qvmconf",
+                    BASE.format(
+                        name="guest-a",
+                        extra="pass loc mem:0x1000,0x1000,rn=0xfe000000,rw\npass intr 57=57,e",
+                    ),
+                ),
+                (
+                    "b.qvmconf",
+                    BASE.format(
+                        name="guest-b",
+                        extra="pass loc mem:0x2000,0x1000,rn=0xfe000000,rw\npass intr 58=57,e",
+                    ),
+                ),
+            ]
+        )
+        conflicts = [finding for finding in lint(system) if finding.rule_id == "QVM009"]
+        combined = " ".join(finding.message for finding in conflicts)
+        self.assertIn("Host physical range 0xfe000000", combined)
+        self.assertIn("Host interrupt vector 57", combined)
+
+    def test_devid_forms_and_pci_normalization(self) -> None:
+        system = lint_bodies(
+            [
+                (
+                    "a.qvmconf",
+                    BASE.format(
+                        name="guest-a",
+                        extra="pass\n    devid 0,0x10000\n    loc pci:0:1f.0",
+                    ),
+                ),
+                (
+                    "b.qvmconf",
+                    BASE.format(
+                        name="guest-b",
+                        extra="pass\n    devid 0x8000,0x10000\n    loc pci:00:1F.0",
+                    ),
+                ),
+            ]
+        )
+        conflicts = [finding for finding in lint(system) if finding.rule_id == "QVM009"]
+        combined = " ".join(finding.message for finding in conflicts)
+        self.assertIn("Device ID range", combined)
+        self.assertIn("Host PCI function", combined)
+
+        system = lint_bodies(
+            [
+                (
+                    "a.qvmconf",
+                    BASE.format(name="guest-a", extra="pass devid:0x100"),
+                ),
+                (
+                    "b.qvmconf",
+                    BASE.format(name="guest-b", extra="pass devid:0x100"),
+                ),
+            ]
+        )
+        self.assertTrue(
+            any(finding.rule_id == "QVM009" for finding in lint(system))
+        )
+
+    def test_multi_loc_conflict_reports_colliding_location_and_unparseable_is_qvm027(self) -> None:
+        system = lint_bodies(
+            [
+                (
+                    "a.qvmconf",
+                    BASE.format(
+                        name="guest-a",
+                        extra=(
+                            "pass\n"
+                            "    loc pci:0:1f.0\n"
+                            "    loc mem:0x2000,0x100=0xfe100000"
+                        ),
+                    ),
+                ),
+                (
+                    "b.qvmconf",
+                    BASE.format(name="guest-b", extra="pass loc pci:0:1f.0"),
+                ),
+            ]
+        )
+        findings = lint(system)
+        pci_messages = [
+            finding.message
+            for finding in findings
+            if finding.rule_id == "QVM009" and "Host PCI function" in finding.message
+        ]
+        self.assertTrue(pci_messages)
+        self.assertIn("pci:0:1f.0", pci_messages[0])
+        self.assertNotIn("mem:0x2000", pci_messages[0])
+
+        system = lint_bodies(
+            [("a.qvmconf", BASE.format(name="guest-a", extra="pass loc mem:notanumber,0x100"))]
+        )
+        self.assertTrue(any(finding.rule_id == "QVM027" for finding in lint(system)))
+
 
 if __name__ == "__main__":
     unittest.main()

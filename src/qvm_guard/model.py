@@ -3,10 +3,58 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Mapping
 
 from .host import Host
 from .parser import Context, Directive, ParsedFile, parse_file
 from .util import parse_address, parse_int, parse_int_list, parse_length, parse_range, resolve_arg
+
+PCI_BDF = tuple[int, int, int, int]
+
+
+def parse_pci_bdf(value: str) -> PCI_BDF | None:
+    """Parse a QNX PCI BDF (``[pci:][domain:]bus:device.function``).
+
+    Returns a normalized ``(domain, bus, device, function)`` integer tuple, or
+    ``None`` if the value is malformed. Trailing attributes after a comma are
+    ignored so ``pci:0:1f.0,rw`` has the same identity as ``pci:00:1F.0``.
+    """
+    if not isinstance(value, str):
+        return None
+    text = value.split(",", 1)[0].strip()
+    if text.lower().startswith("pci:"):
+        text = text[4:].strip()
+    if not text:
+        return None
+    parts = text.split(":")
+    if len(parts) == 2:
+        domain_part = "0"
+        bus_part, devfn = parts
+    elif len(parts) == 3:
+        domain_part, bus_part, devfn = parts
+    else:
+        return None
+    if "." not in devfn:
+        return None
+    dev_part, fn_part = devfn.split(".", 1)
+    pieces = (domain_part, bus_part, dev_part, fn_part)
+    if any(not piece or re.fullmatch(r"[0-9a-fA-F]+", piece) is None for piece in pieces):
+        return None
+    domain = int(domain_part, 16)
+    bus = int(bus_part, 16)
+    dev = int(dev_part, 16)
+    fn = int(fn_part, 16)
+    if not (0 <= domain <= 0xFFFF and 0 <= bus <= 0xFF and 0 <= dev <= 0x1F and 0 <= fn <= 0x7):
+        return None
+    return domain, bus, dev, fn
+
+
+def format_pci_bdf(bdf: PCI_BDF) -> str:
+    domain, bus, dev, fn = bdf
+    return f"{domain:04x}:{bus:02x}:{dev:02x}.{fn:x}"
+
+
+normalize_pci_bdf = parse_pci_bdf
 
 
 @dataclass(frozen=True)
@@ -70,14 +118,18 @@ class MemoryRegion:
 
     @property
     def end(self) -> int:
-        base = self.resolved_start if self.resolved_start is not None else 0
+        base = self.resolved_start if self.resolved_start is not None else self.start
+        if base is None:
+            base = 0
         return base + self.length
 
     def range_label(self) -> str:
         base = self.resolved_start if self.resolved_start is not None else self.start
         if base is None:
             return f"{self.length:#x} bytes"
-        return f"{base:#x}-{self.end - 1:#x}"
+        if self.length <= 0:
+            return f"{base:#x}"
+        return f"{base:#x}-{base + self.length - 1:#x}"
 
 
 @dataclass
@@ -107,6 +159,7 @@ class VDev:
     shmem_creates: list[ShmemCreate] = field(default_factory=list)
     shmem_allow: list[str] = field(default_factory=list)
     shmem_deny: list[str] = field(default_factory=list)
+    loc_kind: str | None = None
 
     @property
     def display_name(self) -> str:
@@ -130,6 +183,14 @@ class PassLoc:
     host_start: int | None = None
     guest_bdf: str | None = None
     host_bdf: str | None = None
+    guest_bdf_key: PCI_BDF | None = None
+    host_bdf_key: PCI_BDF | None = None
+
+    @property
+    def pci_bdf_key(self) -> PCI_BDF | None:
+        if self.host_bdf_key is not None:
+            return self.host_bdf_key
+        return self.guest_bdf_key
 
 
 @dataclass
@@ -147,6 +208,8 @@ class Passthrough:
     directives: list[Directive] = field(default_factory=list)
     locations: list[PassLoc] = field(default_factory=list)
     intrs: list[tuple[str | None, int | None]] = field(default_factory=list)
+    hostdev: str | None = None
+    name_count: int = 0
 
 
 @dataclass
@@ -190,19 +253,17 @@ def _context_index(directive: Directive, kind: str) -> str | None:
     return None
 
 
+_POLICY_LETTERS = {"r", "f", "o", "s"}
+
+
 def _parse_sched(
     args: list[str],
 ) -> tuple[int | None, str | None, str | None, SporadicParams | None]:
     if not args:
-        return None, None, None, None
+        # Bare `sched` is still an explicit scheduling declaration; keep a
+        # non-None sched_raw so QVM006 reports the missing priority.
+        return None, None, "", None
     raw = " ".join(args)
-    first = args[0]
-    policy: str | None = None
-    sporadic: SporadicParams | None = None
-
-    # QNX sporadic form:
-    #   sched normal_prio, low_prio, max_repl, repl_period_us, init_budget_us [s]
-    # or space-separated numbers.
     flat_tokens = [
         tok.strip()
         for part in args
@@ -210,43 +271,47 @@ def _parse_sched(
         if tok.strip()
     ]
     numeric_tokens: list[int] = []
-    for tok in flat_tokens:
-        if re.fullmatch(r"\d+", tok):
-            numeric_tokens.append(int(tok, 10))
-        elif re.fullmatch(r"\d+[sS]", tok):
-            numeric_tokens.append(int(tok[:-1], 10))
-            policy = "s"
-        elif tok.lower() in {"r", "f", "o", "s"}:
-            policy = tok.lower()
+    policy: str | None = None
+    valid = True
+
+    for token in flat_tokens:
+        lower = token.lower()
+        if lower in _POLICY_LETTERS:
+            policy = lower
+            continue
+        try:
+            numeric_tokens.append(parse_int(token))
+            continue
+        except ValueError:
+            pass
+        if len(token) >= 2 and token[-1].lower() in _POLICY_LETTERS:
+            try:
+                numeric_tokens.append(parse_int(token[:-1]))
+            except ValueError:
+                valid = False
+                break
+            policy = token[-1].lower()
+            continue
+        valid = False
+        break
+
+    if not valid:
+        return None, None, raw, None
 
     if len(numeric_tokens) >= 5:
         policy = "s"
         sporadic = SporadicParams(
             low_priority=numeric_tokens[1],
-            max_replenishments=max(1, numeric_tokens[2]),
-            replenishment_period_us=max(1, numeric_tokens[3]),
-            initial_budget_us=max(1, numeric_tokens[4]),
+            max_replenishments=numeric_tokens[2],
+            replenishment_period_us=numeric_tokens[3],
+            initial_budget_us=numeric_tokens[4],
         )
         return numeric_tokens[0], policy, raw, sporadic
 
-    match = re.match(r"^(\d+)([a-zA-Z])?$", first)
-    if match:
-        priority_text = match.group(1)
-        suffix = match.group(2)
-        if suffix:
-            policy = suffix.lower()
-    else:
-        priority_text = re.match(r"^(\d+)", first).group(1) if re.match(r"^(\d+)", first) else ""
+    if len(numeric_tokens) != 1:
+        return None, policy, raw, None
 
-    if len(args) >= 2 and args[1].lower() in {"r", "f", "o", "s"}:
-        policy = args[1].lower()
-
-    try:
-        priority = int(priority_text, 10) if priority_text else None
-    except ValueError:
-        priority = None
-
-    return priority, policy, raw, sporadic
+    return numeric_tokens[0], policy, raw, None
 
 
 def _parse_memory(kind: str, directive: Directive) -> MemoryRegion | None:
@@ -254,122 +319,224 @@ def _parse_memory(kind: str, directive: Directive) -> MemoryRegion | None:
     if not args:
         return None
     if kind == "reserve":
-        if args[0] == "loc" and len(args) >= 2:
-            token = args[1]
+        if args[0] == "loc":
+            token = " ".join(args[1:])
         else:
-            token = args[0]
-        try:
-            start, length = parse_range(token)
-        except ValueError:
-            return None
-        return MemoryRegion("reserve", start, length, directive.file, directive.line)
+            token = " ".join(args)
+    else:
+        token = " ".join(args)
+    token = token.strip()
+    if not token:
+        return None
     try:
-        start, length = parse_range(args[0])
+        start, length = parse_range(token)
     except ValueError:
         return None
+    if length <= 0:
+        return None
     return MemoryRegion(kind, start, length, directive.file, directive.line)
+
+
+def _parse_loc_kind(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    lower = raw.strip().lower()
+    if lower.startswith("io:"):
+        return "io"
+    if lower.startswith("mem:"):
+        return "mem"
+    if lower.startswith("pci:"):
+        return "pci"
+    if lower in {"apic", "gic"}:
+        return lower
+    return "mem"
 
 
 def _parse_loc(raw: str | None) -> tuple[tuple[int, int] | None, str | None]:
     if not raw:
         return None, None
-    if raw.startswith("pci:") or raw in {"apic", "gic"}:
+    text = raw.strip()
+    if not text:
+        return None, raw
+    lower = text.lower()
+    if lower.startswith("pci:") or lower in {"apic", "gic"}:
+        return None, raw
+    body = text
+    if lower.startswith("mem:"):
+        body = text[4:].strip()
+    elif lower.startswith("io:"):
+        body = text[3:].strip()
+    if not body:
         return None, raw
     try:
-        if "," in raw:
-            start, length = parse_range(raw)
+        if "," in body:
+            start, length = parse_range(body)
             if start is None:
                 return None, raw
             return (start, length), raw
-        address = parse_address(raw)
+        address = parse_address(body)
         # A bare loc is a point address; the device-specific window is unknown.
         return (address, 0), raw
     except ValueError:
         return None, raw
 
 
-def _parse_pass_loc(raw: str) -> PassLoc:
-    guest, separator, host = raw.partition("=")
-    guest = guest.strip()
-    host = host.strip() if separator else None
+def _flag(errors: list[str] | None, message: str) -> None:
+    if errors is not None:
+        errors.append(message)
 
-    if guest.startswith("pci:"):
-        guest_bdf = guest[4:].strip()
-        if host and host.startswith("pci:"):
-            host_bdf = host[4:].strip()
-        elif host:
-            host_bdf = host
-        else:
-            host_bdf = guest_bdf
-        return PassLoc("pci", raw, guest_bdf=guest_bdf, host_bdf=host_bdf)
 
-    if guest.startswith("devid:"):
-        body = guest[6:]
-        parts = [part.strip() for part in body.split(",")]
-        devid_start = None
-        devid_length = None
-        if parts:
-            try:
-                devid_start = parse_address(parts[0])
-            except ValueError:
-                pass
-        if len(parts) >= 2:
-            try:
-                devid_length = parse_length(parts[1])
-            except ValueError:
-                pass
-        devid_host = None
-        if host:
-            try:
-                devid_host = parse_address(host)
-            except ValueError:
-                pass
-        return PassLoc(
-            "devid",
-            raw,
-            guest_start=devid_start,
-            length=devid_length,
-            host_start=devid_host,
-        )
-
-    if guest.startswith("mem:"):
-        kind = "mem"
-        body = guest[4:]
-    elif guest.startswith("io:"):
-        kind = "io"
-        body = guest[3:]
-    else:
-        kind = "mem"
-        body = guest
-
-    parts = [part.strip() for part in body.split(",")]
+def _parse_pass_devid(
+    raw: str,
+    body: str,
+    host: str | None,
+    has_host: bool,
+    errors: list[str] | None = None,
+) -> PassLoc:
+    parts = [part.strip() for part in body.split(",")] if body else []
     guest_start = None
-    length = None
-    if parts:
+    if not parts or not parts[0]:
+        _flag(errors, f"invalid pass devid {body!r}")
+    else:
         try:
             guest_start = parse_address(parts[0])
         except ValueError:
-            pass
+            _flag(errors, f"invalid pass devid start {parts[0]!r}")
+
+    length = None
     if len(parts) >= 2:
         try:
-            length = parse_length(parts[1])
+            parsed_length = parse_length(parts[1])
+            if parsed_length <= 0:
+                _flag(errors, f"invalid pass devid length {parts[1]!r}")
+            else:
+                length = parsed_length
         except ValueError:
-            pass
-    if kind == "io" and length is None and guest_start is not None:
+            _flag(errors, f"invalid pass devid length {parts[1]!r}")
+    elif guest_start is not None:
+        # A single devid identifies one device ID.
+        length = 1
+
+    host_start = None
+    if has_host:
+        host_clean = host.split(",", 1)[0].strip() if host else ""
+        if host_clean.lower().startswith("devid:"):
+            host_clean = host_clean[6:].strip()
+        if not host_clean:
+            _flag(errors, f"invalid pass devid host {host!r}")
+        else:
+            try:
+                host_start = parse_address(host_clean)
+            except ValueError:
+                _flag(errors, f"invalid pass devid host {host_clean!r}")
+
+    return PassLoc(
+        "devid",
+        raw,
+        guest_start=guest_start,
+        length=length,
+        host_start=host_start,
+    )
+
+
+def _parse_pass_devid_value(
+    raw: str,
+    errors: list[str] | None = None,
+) -> PassLoc:
+    guest_part, separator, host_part = raw.partition("=")
+    body = guest_part.strip()
+    if body.lower().startswith("devid:"):
+        body = body[6:].strip()
+    host_value = host_part.strip() if separator else None
+    return _parse_pass_devid(raw, body, host_value, bool(separator), errors)
+
+
+def _parse_pass_loc(raw: str, errors: list[str] | None = None) -> PassLoc:
+    guest_part, separator, host_part = raw.partition("=")
+    guest = guest_part.strip()
+    host = host_part.strip() if separator else None
+    host_given = bool(separator)
+    guest_lower = guest.lower()
+
+    if guest_lower.startswith("pci:"):
+        guest_bdf_text = guest[4:].strip()
+        guest_key = parse_pci_bdf(guest_bdf_text)
+        if guest_key is None:
+            _flag(errors, f"invalid pass loc PCI BDF {guest_bdf_text!r}")
+        host_key = None
+        host_bdf = None
+        if host_given:
+            host_clean = host.split(",", 1)[0].strip() if host else ""
+            if host_clean.lower().startswith("pci:"):
+                host_clean = host_clean[4:].strip()
+            host_key = parse_pci_bdf(host_clean) if host_clean else None
+            if host_key is None:
+                _flag(errors, f"invalid pass loc host PCI BDF {host_clean!r}")
+            else:
+                host_bdf = format_pci_bdf(host_key)
+        else:
+            host_key = guest_key
+            host_bdf = format_pci_bdf(guest_key) if guest_key is not None else None
+        return PassLoc(
+            "pci",
+            raw,
+            guest_bdf=format_pci_bdf(guest_key) if guest_key is not None else None,
+            host_bdf=host_bdf,
+            guest_bdf_key=guest_key,
+            host_bdf_key=host_key,
+        )
+
+    if guest_lower.startswith("devid:"):
+        body = guest[6:].strip()
+        return _parse_pass_devid(raw, body, host, host_given, errors)
+
+    kind = "mem"
+    body = guest
+    if guest_lower.startswith("mem:"):
+        kind = "mem"
+        body = guest[4:].strip()
+    elif guest_lower.startswith("io:"):
+        kind = "io"
+        body = guest[3:].strip()
+
+    parts = [part.strip() for part in body.split(",")] if body else []
+    guest_start = None
+    length = None
+    if not parts or not parts[0]:
+        _flag(errors, f"invalid pass loc address {guest!r}")
+    else:
+        try:
+            guest_start = parse_address(parts[0])
+        except ValueError:
+            _flag(errors, f"invalid pass loc address {parts[0]!r}")
+    if len(parts) >= 2:
+        try:
+            parsed_length = parse_length(parts[1])
+            if parsed_length <= 0:
+                _flag(errors, f"invalid pass loc length {parts[1]!r}")
+            else:
+                length = parsed_length
+        except ValueError:
+            _flag(errors, f"invalid pass loc length {parts[1]!r}")
+    elif kind == "io" and guest_start is not None:
         # `pass loc io:4` is a single port unless a length follows.
         length = 1
 
     host_start = None
-    if host:
-        host_value = host
-        for prefix in ("mem:", "io:"):
-            if host_value.startswith(prefix):
-                host_value = host_value[len(prefix) :]
-                break
-        try:
-            host_start = parse_address(host_value)
-        except ValueError:
-            pass
+    if host_given:
+        host_clean = host.split(",", 1)[0].strip() if host else ""
+        host_lower = host_clean.lower()
+        if host_lower.startswith("mem:"):
+            host_clean = host_clean[4:].strip()
+        elif host_lower.startswith("io:"):
+            host_clean = host_clean[3:].strip()
+        if not host_clean:
+            _flag(errors, f"invalid pass loc host {host!r}")
+        else:
+            try:
+                host_start = parse_address(host_clean)
+            except ValueError:
+                _flag(errors, f"invalid pass loc host {host_clean!r}")
 
     return PassLoc(
         kind,
@@ -380,19 +547,38 @@ def _parse_pass_loc(raw: str) -> PassLoc:
     )
 
 
-def _parse_pass_intr(raw: str) -> tuple[str | None, int | None]:
-    guest, separator, host = raw.partition("=")
-    guest = guest.strip()
+def _parse_pass_intr(
+    raw: str,
+    errors: list[str] | None = None,
+) -> tuple[str | None, int | None]:
+    guest_part, separator, host_part = raw.partition("=")
+    guest = guest_part.strip()
     if "," in guest:
         guest = guest.split(",", 1)[0].strip()
+    if not guest:
+        _flag(errors, f"invalid pass intr {raw!r}")
 
     host_vector = None
     if separator:
-        try:
-            host_vector = parse_int(host.strip())
-        except ValueError:
-            host_vector = None
+        host_clean = host_part.split(",", 1)[0].strip()
+        if not host_clean:
+            _flag(errors, f"invalid pass host vector {raw!r}")
+        else:
+            try:
+                host_vector = parse_int(host_clean)
+            except ValueError:
+                _flag(errors, f"invalid pass host vector {host_clean!r}")
     return guest or None, host_vector
+
+
+def _append_issues(
+    target: list[tuple[str, Path, int]],
+    errors: list[str],
+    source: Path,
+    line: int,
+) -> None:
+    for message in errors:
+        target.append((message, source, line))
 
 
 def _build_vcpu(vm: VM, index: str, cpu_directive: Directive | None, subdirectives: list[Directive], host: Host) -> VCPU:
@@ -451,6 +637,7 @@ def _build_vdev(vm: VM, index: str, vdev_directive: Directive | None, subdirecti
     name: str | None = None
     name_count = 0
     loc_raw: str | None = None
+    loc_directive: Directive | None = None
     intr: str | None = None
     hostdev: str | None = None
     peer: str | None = None
@@ -464,6 +651,7 @@ def _build_vdev(vm: VM, index: str, vdev_directive: Directive | None, subdirecti
             name_count += 1
         elif directive.option == "loc":
             loc_raw = " ".join(directive.args)
+            loc_directive = directive
         elif directive.option == "intr":
             intr = " ".join(directive.args)
         elif directive.option == "hostdev":
@@ -476,9 +664,17 @@ def _build_vdev(vm: VM, index: str, vdev_directive: Directive | None, subdirecti
             size = None
             if len(parts) >= 2:
                 try:
-                    size = parse_length(parts[1])
+                    parsed_size = parse_length(parts[1])
+                    if parsed_size > 0:
+                        size = parsed_size
+                    else:
+                        vm.issues.append(
+                            (f"invalid shmem size {parts[1]!r}", directive.file, directive.line)
+                        )
                 except ValueError:
-                    size = None
+                    vm.issues.append(
+                        (f"invalid shmem size {parts[1]!r}", directive.file, directive.line)
+                    )
             shmem_creates.append(
                 ShmemCreate(
                     name=parts[0] if parts and parts[0] else raw,
@@ -496,13 +692,20 @@ def _build_vdev(vm: VM, index: str, vdev_directive: Directive | None, subdirecti
             shmem_deny.append(" ".join(directive.args))
 
     loc, normalized_loc_raw = _parse_loc(loc_raw)
-    if (
-        loc_raw
-        and loc is None
-        and not loc_raw.startswith("pci:")
-        and loc_raw not in {"apic", "gic"}
-    ):
-        vm.issues.append((f"invalid loc value {loc_raw!r}", source, line))
+    if loc_directive is not None:
+        issue_source = loc_directive.file
+        issue_line = loc_directive.line
+        if not loc_directive.args:
+            vm.issues.append(("invalid loc value ''", issue_source, issue_line))
+        elif (
+            loc is None
+            and loc_raw
+            and not loc_raw.lower().startswith("pci:")
+            and loc_raw.lower() not in {"apic", "gic"}
+        ):
+            vm.issues.append(
+                (f"invalid loc value {loc_raw!r}", issue_source, issue_line)
+            )
 
     return VDev(
         type=vdev_type,
@@ -519,14 +722,22 @@ def _build_vdev(vm: VM, index: str, vdev_directive: Directive | None, subdirecti
         shmem_creates=shmem_creates,
         shmem_allow=shmem_allow,
         shmem_deny=shmem_deny,
+        loc_kind=_parse_loc_kind(loc_raw),
     )
 
 
-def _build_vm(parsed: ParsedFile, name: str, directives: list[Directive], host: Host) -> VM:
+def _build_vm(
+    parsed: ParsedFile,
+    name: str,
+    directives: list[Directive],
+    host: Host,
+    env: Mapping[str, str] | None = None,
+) -> VM:
+    resolved_name = resolve_arg(name, env, host.asinfo) if name else name
     directives = [
         Directive(
             option=directive.option,
-            args=[resolve_arg(arg, None, host.asinfo) for arg in directive.args],
+            args=[resolve_arg(arg, env, host.asinfo) for arg in directive.args],
             file=directive.file,
             line=directive.line,
             context=directive.context,
@@ -534,12 +745,17 @@ def _build_vm(parsed: ParsedFile, name: str, directives: list[Directive], host: 
         for directive in directives
     ]
 
+    has_named_system = any(
+        directive.option == "system" and bool(directive.args)
+        for directive in directives
+    )
+    system_first = bool(directives) and directives[0].option == "system"
     vm = VM(
-        name=name,
+        name=resolved_name,
         source=parsed.path,
         directives=directives,
-        has_system=any(directive.option == "system" for directive in directives),
-        system_first=parsed.system_first,
+        has_system=has_named_system,
+        system_first=system_first,
         implicit_system=not any(directive.option == "system" for directive in directives),
     )
 
@@ -619,6 +835,8 @@ def _build_vm(parsed: ParsedFile, name: str, directives: list[Directive], host: 
         devid = None
         sched = None
         name = None
+        hostdev = None
+        name_count = 0
 
         args = list(directive.args)
         if args and args[0] in {"acpi", "fdt", "guest", "initrd", "data", "raw"}:
@@ -629,43 +847,99 @@ def _build_vm(parsed: ParsedFile, name: str, directives: list[Directive], host: 
         while args:
             option = args.pop(0)
             if option == "loc" and args:
-                loc = _parse_pass_loc(args.pop(0))
-                locations.append(loc)
+                loc_errors: list[str] = []
+                parsed_loc = _parse_pass_loc(args.pop(0), loc_errors)
+                _append_issues(vm.issues, loc_errors, directive.file, directive.line)
+                loc = parsed_loc
+                locations.append(parsed_loc)
             elif option == "intr" and args:
-                intr, host_vector = _parse_pass_intr(args.pop(0))
-                intrs.append((intr, host_vector))
+                intr_errors: list[str] = []
+                parsed_intr, parsed_vector = _parse_pass_intr(args.pop(0), intr_errors)
+                _append_issues(vm.issues, intr_errors, directive.file, directive.line)
+                intr, host_vector = parsed_intr, parsed_vector
+                intrs.append((parsed_intr, parsed_vector))
             elif option == "devid" and args:
-                devid = args.pop(0)
+                value = args.pop(0)
+                devid = value
+                devid_errors: list[str] = []
+                parsed_devid = _parse_pass_devid_value(value, devid_errors)
+                _append_issues(vm.issues, devid_errors, directive.file, directive.line)
+                if loc is None:
+                    loc = parsed_devid
+                locations.append(parsed_devid)
+            elif option == "hostdev" and args:
+                hostdev = args.pop(0)
             elif option == "sched" and args:
+                raw_sched = args.pop(0)
                 try:
-                    sched = parse_int(args.pop(0))
+                    sched = parse_int(raw_sched)
                 except ValueError:
-                    sched = None
+                    vm.issues.append(
+                        (f"invalid pass sched value {raw_sched!r}", directive.file, directive.line)
+                    )
             elif option == "name" and args:
                 name = args.pop(0)
+                name_count += 1
             elif spec is None:
                 spec = option
 
         for sub in subdirectives:
-            if sub.option == "loc" and sub.args:
-                loc = _parse_pass_loc(" ".join(sub.args))
-                locations.append(loc)
-            elif sub.option == "intr" and sub.args:
-                intr, host_vector = _parse_pass_intr(" ".join(sub.args))
-                intrs.append((intr, host_vector))
-            elif sub.option == "devid" and sub.args:
-                devid = " ".join(sub.args)
+            if sub.option == "loc":
+                if sub.args:
+                    loc_errors = []
+                    parsed_loc = _parse_pass_loc(" ".join(sub.args), loc_errors)
+                    _append_issues(vm.issues, loc_errors, sub.file, sub.line)
+                    loc = parsed_loc
+                    locations.append(parsed_loc)
+                else:
+                    vm.issues.append(("invalid pass loc value ''", sub.file, sub.line))
+            elif sub.option == "intr":
+                if sub.args:
+                    intr_errors = []
+                    parsed_intr, parsed_vector = _parse_pass_intr(" ".join(sub.args), intr_errors)
+                    _append_issues(vm.issues, intr_errors, sub.file, sub.line)
+                    intr, host_vector = parsed_intr, parsed_vector
+                    intrs.append((parsed_intr, parsed_vector))
+                else:
+                    vm.issues.append(("invalid pass intr value ''", sub.file, sub.line))
+            elif sub.option == "devid":
+                if sub.args:
+                    value = " ".join(sub.args)
+                    devid = value
+                    devid_errors = []
+                    parsed_devid = _parse_pass_devid_value(value, devid_errors)
+                    _append_issues(vm.issues, devid_errors, sub.file, sub.line)
+                    if loc is None:
+                        loc = parsed_devid
+                    locations.append(parsed_devid)
+                else:
+                    vm.issues.append(("invalid pass devid value ''", sub.file, sub.line))
+            elif sub.option == "hostdev" and sub.args:
+                hostdev = sub.args[0]
             elif sub.option == "sched" and sub.args:
+                raw_sched = sub.args[0]
                 try:
-                    sched = parse_int(sub.args[0])
+                    sched = parse_int(raw_sched)
                 except ValueError:
-                    sched = None
+                    vm.issues.append(
+                        (f"invalid pass sched value {raw_sched!r}", sub.file, sub.line)
+                    )
             elif sub.option == "name" and sub.args:
                 name = sub.args[0]
+                name_count += 1
 
-        if spec and loc is None and spec.startswith(("mem:", "io:", "pci:", "devid:")):
-            loc = _parse_pass_loc(spec)
-            locations.append(loc)
+        if spec:
+            if spec.lower().startswith(("mem:", "io:", "pci:", "devid:")):
+                spec_errors: list[str] = []
+                parsed_spec = _parse_pass_loc(spec, spec_errors)
+                _append_issues(vm.issues, spec_errors, directive.file, directive.line)
+                if loc is None:
+                    loc = parsed_spec
+                locations.append(parsed_spec)
+            else:
+                vm.issues.append(
+                    (f"invalid pass value {spec!r}", directive.file, directive.line)
+                )
 
         vm.passthrough.append(
             Passthrough(
@@ -682,6 +956,8 @@ def _build_vm(parsed: ParsedFile, name: str, directives: list[Directive], host: 
                 directives=subdirectives,
                 locations=locations,
                 intrs=intrs,
+                hostdev=hostdev,
+                name_count=name_count,
             )
         )
 
@@ -697,24 +973,53 @@ def _build_vm(parsed: ParsedFile, name: str, directives: list[Directive], host: 
     return vm
 
 
-def build_system(paths: list[Path], host: Host, root: Path | None = None) -> HypervisorSystem:
+def build_system(
+    paths: list[Path],
+    host: Host,
+    root: Path | None = None,
+    include_root: Path | None = None,
+    env: Mapping[str, str] | None = None,
+) -> HypervisorSystem:
     parsed_files: list[ParsedFile] = []
     vms: list[VM] = []
 
     for path in paths:
-        parsed = parse_file(path)
+        parsed = parse_file(path, include_root=include_root, env=env)
         parsed_files.append(parsed)
 
-        groups: dict[str, list[Directive]] = {}
+        groups: list[tuple[str, list[Directive]]] = []
+        current_name: str | None = None
+        current_directives: list[Directive] = []
+        current_has_system = False
         for directive in parsed.directives:
-            vm_name = directive.context[0].name if directive.context else parsed.path.stem
-            groups.setdefault(vm_name, []).append(directive)
+            vm_name = (
+                directive.context[0].name
+                if directive.context
+                else parsed.path.stem
+            )
+            starts_new_group = current_name is None
+            if not starts_new_group:
+                if vm_name != current_name:
+                    starts_new_group = True
+                elif directive.option == "system" and current_has_system:
+                    starts_new_group = True
+            if starts_new_group:
+                if current_directives:
+                    groups.append((current_name or parsed.path.stem, current_directives))
+                current_name = vm_name
+                current_directives = []
+                current_has_system = False
+            current_directives.append(directive)
+            if directive.option == "system":
+                current_has_system = True
+        if current_directives:
+            groups.append((current_name or parsed.path.stem, current_directives))
 
         if not groups:
-            groups[parsed.vm_name or parsed.path.stem] = []
+            groups.append((parsed.vm_name or parsed.path.stem, []))
 
-        for name, directives in groups.items():
-            vms.append(_build_vm(parsed, name, directives, host))
+        for name, directives in groups:
+            vms.append(_build_vm(parsed, name, directives, host, env))
 
     vms.sort(key=lambda vm: (str(vm.source), vm.name))
     return HypervisorSystem(host=host, vms=vms, parsed_files=parsed_files, root=root)

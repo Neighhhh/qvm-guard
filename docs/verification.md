@@ -53,11 +53,11 @@ python3 -m unittest discover -s tests -q
 Observed:
 
 ```
-Ran 109 tests
+Ran 289 tests
 OK
 ```
 
-`tests/test_rule_matrix.py` has one minimal failing fixture and one minimal passing fixture for every rule, QVM001 through QVM031. `tests/test_pass_through.py` separately covers block and inline `pass` parsing, overlapping host ranges, duplicate host vectors, per-VM guest IRQ numbers, and the QVM028-vs-QVM009 distinction. `tests/test_ux.py` covers `qvm-guard explain` across all 31 rules, `host.json`/`workloads.json` auto-discovery, source-snippet diagnostics, and the HTML verdict banner. `tests/test_flagship.py` covers QNX APS sliding-window budgets + free-time borrowing, QNX Sporadic Server budget depletion/replenishment, analytical WCRT/slack/hyperperiod, SVG topology & guest-physical memory maps, multi-strategy `--strategy isolate|reprioritize|aps` + `--dry-run`, all 4 `qvm-guard init` board scaffolds, `studio` API (including live APS strategy preview), `diff --format markdown`, `watch --once`, and `action.yml`. `tests/test_qvm029.py`, `tests/test_qnx_host.py`, and `tests/test_p1.py` cover QVM029 memory conflicts, QNX `pidin` introspection, `@include`, inline/CLI suppressions, APS/peer/shmem rules, `diff`, `verify`, and dryrun log parsing.
+`tests/test_rule_matrix.py` has one minimal failing fixture and one minimal passing fixture for every rule, QVM001 through QVM031. `tests/test_pass_through.py` separately covers block and inline `pass` parsing, overlapping host ranges, duplicate host vectors, per-VM guest IRQ numbers, and the QVM028-vs-QVM009 distinction. `tests/test_ux.py` covers `qvm-guard explain` across all 31 rules, `host.json`/`workloads.json` auto-discovery, source-snippet diagnostics, and the HTML verdict banner. `tests/test_flagship.py` covers QNX APS sliding-window budgets + free-time borrowing, QNX Sporadic Server budget depletion/replenishment, analytical WCRT/slack/hyperperiod, SVG topology & guest-physical memory maps, multi-strategy `--strategy isolate|reprioritize|aps` + `--dry-run`, all 4 `qvm-guard init` board scaffolds, `studio` API (including live APS strategy preview), `diff --format markdown`, `watch --once`, and `action.yml`. The audit regression suites (`test_scheduler_audit.py`, `test_parser_audit.py`, `test_rules_audit.py`, `test_fixer_audit.py`, `test_scaffold_audit.py`, `test_dryrun_audit.py`, `test_studio_audit.py`, `test_sarif_audit.py`, `test_diff_audit.py`, `test_explain_audit.py`, `test_interactive_action_audit.py`, `test_report_cli_audit.py`, `test_docs_audit.py`) cover APS multi-pCPU budgets, overloaded WCRT, FIFO/RR, 0% APS partitions, event-driven performance, parser fuzz/build validation, pass forms, overlap sweeps, `@include` confinement, Studio CSRF/Host/Origin/symlink/include/env security, SARIF schema validity, fixer idempotency/data preservation, dryrun parsing, action shell execution, headless browser smoke, report exit codes, and docs/notebook consistency.
 
 ## Parser and model fuzzing
 
@@ -70,10 +70,10 @@ Observed:
 ```
 parser: 1,000,000 inputs, 0 crashes
 model:  10,000 inputs, 0 crashes
-elapsed: 120.5s
+elapsed: 194.8s
 ```
 
-The parser fuzz corpus includes comments, quotes, braces, invalid numbers, substitutions, `cpu`/`vdev`/`pass` contexts, and random tokens. The model fuzz corpus exercises `build_system` against the same inputs.
+The parser fuzz corpus includes comments, inline suppressions, includes, quoted/unterminated strings, braces, invalid/negative numbers, substitutions, sporadic specs, and `cpu`/`vdev`/`pass` contexts. The model fuzz corpus exercises `build_system`, `lint()`, and `simulate()` against a deterministic synthetic host, asserting job-accounting and timeline-segment invariants on every input.
 
 ## Lint the demo and the clean reference
 
@@ -207,7 +207,7 @@ mkqnximage --build
 `mkqnximage --run=-h` was not usable on Colab because it expects a Linux bridge
 and setuid `qemu-bridge-helper`; the image was booted directly under QEMU TCG
 with `-cpu max`. The full transcript is
-[`qnx/runtime/qnx-tier1-console.log`](qnx/runtime/qnx-tier1-console.log).
+[`qnx/runtime/qnx-tier1-console.log`](../qnx/runtime/qnx-tier1-console.log).
 
 Observed:
 
@@ -240,7 +240,7 @@ virtualization:enabled
 === QVM CHECK END ===
 ```
 
-Full transcript: [`qnx/runtime/qnx-hypervisor-check.log`](qnx/runtime/qnx-hypervisor-check.log).
+Full transcript: [`qnx/runtime/qnx-hypervisor-check.log`](../qnx/runtime/qnx-hypervisor-check.log).
 
 The runner pool is heterogeneous. A retry on a different runner failed
 `qvm-check` with `secondary procbased controls can not turn on 0x1`
@@ -260,7 +260,7 @@ sample qvm dryrun exit: 0
 === QVM SAMPLE DRYRUN END ===
 ```
 
-Transcript: [`qnx/runtime/qnx-hypervisor-dryrun-sample.log`](qnx/runtime/qnx-hypervisor-dryrun-sample.log).
+Transcript: [`qnx/runtime/qnx-hypervisor-dryrun-sample.log`](../qnx/runtime/qnx-hypervisor-dryrun-sample.log).
 
 ## Three runtime-adapted contrast VMs
 
@@ -279,11 +279,11 @@ Exiting: dryrun complete
 qvm dryrun exit: 0
 ```
 
-Transcript: [`qnx/runtime/qnx-hypervisor-dryrun-3-vms.log`](qnx/runtime/qnx-hypervisor-dryrun-3-vms.log).
+Transcript: [`qnx/runtime/qnx-hypervisor-dryrun-3-vms.log`](../qnx/runtime/qnx-hypervisor-dryrun-3-vms.log).
 
 The `Failed to arm a resource manager: Function not implemented` line from the
 safety run is also emitted by QNX's own built-in sample config in
-[`qnx-hypervisor-dryrun-sample.log`](qnx/runtime/qnx-hypervisor-dryrun-sample.log);
+[`qnx-hypervisor-dryrun-sample.log`](../qnx/runtime/qnx-hypervisor-dryrun-sample.log);
 it is not an error introduced by the QVM Guard example.
 
 The copies were adapted for the QNX host: low guest-memory layout, controller-

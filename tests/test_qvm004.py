@@ -15,7 +15,13 @@ from qvm_guard.model import build_system  # noqa: E402
 from qvm_guard.rules import lint  # noqa: E402
 
 
-def lint_pair(safety_sched: str, best_sched: str, *, isolated: bool = False):
+def lint_pair(
+    safety_sched: str,
+    best_sched: str,
+    *,
+    isolated: bool = False,
+    floating_best: bool = False,
+):
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
         safety = root / "safety.qvmconf"
@@ -30,7 +36,9 @@ def lint_pair(safety_sched: str, best_sched: str, *, isolated: bool = False):
             encoding="utf-8",
         )
         best = root / "best.qvmconf"
-        target = "cpu cluster _cpu-1" if isolated else "cpu cluster _cpu-0"
+        target = "cpu" if floating_best else (
+            "cpu cluster _cpu-1" if isolated else "cpu cluster _cpu-0"
+        )
         best.write_text(
             textwrap.dedent(
                 f"""
@@ -84,6 +92,18 @@ class CriticalityTests(unittest.TestCase):
     def test_isolated_placement_is_clean(self) -> None:
         findings = lint_pair("sched 10", "sched 12", isolated=True)
         self.assertFalse(any(finding.rule_id == "QVM004" for finding in findings))
+
+    def test_known_starvation_is_critical_even_with_unspecified_peer(self) -> None:
+        findings = lint_pair("sched 10", "sched 20\ncpu cluster _cpu-0")
+        qvm004 = [finding for finding in findings if finding.rule_id == "QVM004"]
+        self.assertEqual(len(qvm004), 1)
+        self.assertEqual(qvm004[0].severity, "critical")
+
+    def test_floating_high_priority_best_effort_is_flagged(self) -> None:
+        findings = lint_pair("sched 10", "sched 20", floating_best=True)
+        qvm004 = [finding for finding in findings if finding.rule_id == "QVM004"]
+        self.assertTrue(qvm004)
+        self.assertEqual(qvm004[0].severity, "critical")
 
 
 if __name__ == "__main__":

@@ -16,7 +16,7 @@ It also includes a scheduling what-if: given a period, execution time, and deadl
 
 ## Is the scheduling simulation a QNX timing guarantee?
 
-No. It is an approximate, tick-based global fixed-priority preemptive vCPU model. Unspecified policy defaults to QNX round-robin with a configurable timeslice (default 4000 µs); explicit `f` is FIFO and `o` is treated as round-robin. It models multi-pCPU affinity and migration, so it can show a safety vCPU blocked on its pinned core while another pCPU is idle. It does not model interrupts, host threads, cache effects, context-switch cost, or the guest scheduler. It is useful for comparing placements and demonstrating why a pinning/affinity conflict matters; it is not a substitute for measurement on the target. The report says this explicitly.
+No. It is an approximate, event-stepped global fixed-priority preemptive vCPU model with 1 µs granularity. Unspecified policy defaults to QNX round-robin with a configurable timeslice (default 4000 µs); explicit `f` is FIFO and `o` is treated as round-robin. It models multi-pCPU affinity and migration, so it can show a safety vCPU blocked on its pinned core while another pCPU is idle. It supports an optional `--switch-overhead-us` context-switch cost, QNX Sporadic Server and APS sliding-window budgets, and analytical WCRT/slack, while intentionally excluding hardware interrupts, host service threads, cache/bus effects, and the guest scheduler. It is useful for comparing placements and demonstrating why a pinning/affinity conflict matters; it is not a substitute for measurement on the target. The report says this explicitly.
 
 ## Does the simulation require a QNX runtime?
 
@@ -49,9 +49,9 @@ It is complementary: use it before `qvm` and alongside trace analysis after boot
 
 ## How is it tested?
 
-- 109 unit tests, including a 1-to-1 failing/passing fixture matrix for all 31 rules, APS/Sporadic/WCRT engine tests, all 4 `init` board scaffolds, local `studio` API, PR Markdown diff, CLI auto-discovery/`explain`, and affinity/migration scenarios.
+- 289 unit tests, including a 1-to-1 failing/passing fixture matrix for all 31 rules, APS/Sporadic/WCRT engine tests, all 4 `init` board scaffolds, local `studio` API, PR Markdown diff, CLI auto-discovery/`explain`, and affinity/migration scenarios.
 - QNX's own documented `.qvmconf` example is a compatibility fixture.
-- `scripts/fuzz.py` ran 1,000,000 parser inputs and 10,000 model inputs with 0 crashes.
+- `scripts/fuzz.py` exercises parser, model, lint, and simulation invariants with fixed-seed fuzzing.
 - `qvm-guard lint --format sarif` emits SARIF 2.1.0 for GitHub Code Scanning and other SARIF consumers.
 
 ## Does it cover every QNX option and vdev?

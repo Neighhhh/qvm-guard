@@ -189,7 +189,7 @@ Run `qvm-guard explain <RULE>` for detailed QNX context and examples for any rul
 
 - **Tier 1 — Real QNX 8.0 Target Boot:** Built a QNX 8.0 x86_64 target image with QNX SDP 8.0, booted under QEMU, and captured `uname`, `pidin info`, and `pidin ar` ([`qnx/runtime/qnx-tier1-console.log`](qnx/runtime/qnx-tier1-console.log) — also directly ingestible via `qvm-guard host --from-qnx`).
 - **Tier 2 — Real QNX Hypervisor 8.0 (`qvm-check` + 3-VM `qvm dryrun`):** Booted QNX Hypervisor 8.0 on a nested-KVM runner; `qvm-check` exited `0` (`virtualization:enabled`), QNX's built-in sample config passed `qvm dryrun`, and all three runtime-adapted VMs in [`examples/dryrun-contrast-qnx/`](examples/dryrun-contrast-qnx/) passed `qvm dryrun` (`Exiting: dryrun complete`, exit `0`): [`qnx-hypervisor-check.log`](qnx/runtime/qnx-hypervisor-check.log), [`qnx-hypervisor-dryrun-sample.log`](qnx/runtime/qnx-hypervisor-dryrun-sample.log), [`qnx-hypervisor-dryrun-3-vms.log`](qnx/runtime/qnx-hypervisor-dryrun-3-vms.log).
-- **Automated Verification:** **109 unit tests** (including a 1:1 failing/passing fixture matrix for all 31 rules, APS/Sporadic/WCRT engine tests, all 4 board scaffolds, local Studio API, PR Markdown diff, and Colab notebook checks) and fixed-seed fuzzing over **1,000,000 parser inputs + 10,000 model inputs with 0 crashes**. Full log in [`docs/verification.md`](docs/verification.md).
+- **Automated Verification:** **289 unit tests** (including a 1:1 failing/passing fixture matrix for all 31 rules, APS/Sporadic/WCRT engine tests, all 4 board scaffolds, local Studio API, PR Markdown diff, and Colab notebook checks) and fixed-seed fuzzing over **1,000,000 parser inputs + 10,000 model inputs with 0 crashes**. Full log in [`docs/verification.md`](docs/verification.md).
 
 ```bash
 python3 -m unittest discover -s tests -v
@@ -201,18 +201,13 @@ make fuzz
 ## Scope & Validation Boundaries
 
 > QVM Guard is a deterministic, host-side pre-flight analyzer and placement-comparison simulator.
-> - **Scheduling model:** 1 µs tick-based global fixed-priority preemptive vCPU model with affinity, QNX round-robin defaults, **QNX Sporadic Server** budget depletion/replenishment, **QNX APS** sliding-window budget protection + free-time borrowing, optional `--switch-overhead-us`, and exact analytical WCRT (RTA) for pinned single-core tasks. It intentionally excludes hardware interrupts, host service threads, cache/bus contention, and guest-internal schedulers — use it to catch placement flaws before boot, alongside on-target `tracelogger` / QNX System Profiler measurement.
+> - **Scheduling model:** event-stepped global fixed-priority preemptive vCPU model with 1 µs granularity and affinity, QNX round-robin defaults, **QNX Sporadic Server** budget depletion/replenishment, **QNX APS** sliding-window budget protection + free-time borrowing, optional `--switch-overhead-us`, and exact analytical WCRT (RTA) for pinned single-core tasks. It intentionally excludes hardware interrupts, host service threads, cache/bus contention, and guest-internal schedulers — use it to catch placement flaws before boot, alongside on-target `tracelogger` / QNX System Profiler measurement.
 > - **Cross-VM QVM004 extension:** QNX documents the same-pCPU starvation hazard for vCPUs within one VM; extending that check across co-hosted VMs is QVM Guard's system-level design choice.
 > - **Examples & licensing:** Demo guest image placeholders exist to verify `load` paths; the runtime-tested `dryrun-contrast-qnx/` copies adapt guest memory and host paths for the QEMU QNX host while preserving the cross-VM collisions. No proprietary QNX binaries are redistributed in this repository or its releases.
 
 ---
 
 ## Codelab (15-Minute Hands-On Tutorial)
-
-[![CI](https://github.com/Neighhhh/qvm-guard/actions/workflows/test.yml/badge.svg)](https://github.com/Neighhhh/qvm-guard/actions/workflows/test.yml)
-[![Live Sandbox](https://img.shields.io/badge/Live%20Sandbox-GitHub%20Pages-2ea44f)](https://neighhhh.github.io/qvm-guard/)
-[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Neighhhh/qvm-guard/blob/main/codelab/QVM_Guard_Colab.ipynb)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 [`codelab/README.md`](codelab/README.md) teaches how QNX Hypervisor maps vCPUs to host threads, walks through the 90%-utilization deadline miss and all three fixes, and includes three hands-on **"Try It Yourself"** challenges (`affinity-starvation`, `dryrun-contrast-qnx` + SARIF CI export, and **QNX APS 70/30 protection + ARM64 board scaffolding**). The [Colab notebook](codelab/QVM_Guard_Colab.ipynb) ships with pre-rendered outputs so you can inspect every result right on GitHub or run it live in one click.
 

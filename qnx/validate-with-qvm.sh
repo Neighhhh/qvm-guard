@@ -19,6 +19,15 @@ if [ "$#" -eq 0 ]; then
     exit 2
 fi
 
+tmp=""
+cleanup() {
+    if [ -n "$tmp" ]; then
+        rm -f "$tmp"
+    fi
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
 status=0
 for config in "$@"; do
     if [ ! -f "$config" ]; then
@@ -28,9 +37,30 @@ for config in "$@"; do
     fi
 
     echo "== qvm dryrun: $config"
-    tmp="${TMPDIR:-/tmp}/qvm-guard-$(basename "$config").$$"
-    cp "$config" "$tmp"
-    printf '\ndryrun\n' >> "$tmp"
+    # Prefer a staged copy next to the source config so relative @include
+    # directives resolve the same way; fall back to TMPDIR when the source
+    # directory is read-only (for example /proc/boot on QNX).
+    config_dir=$(dirname "$config")
+    tmp=$(mktemp "$config_dir/.qvm-guard.XXXXXX" 2>/dev/null || true)
+    if [ -z "$tmp" ]; then
+        tmp=$(mktemp "${TMPDIR:-/tmp}/qvm-guard.XXXXXX") || {
+            echo "FAIL: could not create a temporary file for $config" >&2
+            status=2
+            echo
+            continue
+        }
+    fi
+
+    # Write through a fresh mktemp file (mode 0600) so read-only source
+    # permissions such as 0444 cannot break appending `dryrun`.
+    if ! { cat "$config"; printf '\ndryrun\n'; } > "$tmp"; then
+        echo "FAIL: could not stage $config for dryrun" >&2
+        rm -f "$tmp"
+        tmp=""
+        status=2
+        echo
+        continue
+    fi
 
     if qvm @ "$tmp"; then
         echo "PASS: $config initialized and exited before launching the guest"
@@ -41,6 +71,7 @@ for config in "$@"; do
     fi
 
     rm -f "$tmp"
+    tmp=""
     echo
 done
 

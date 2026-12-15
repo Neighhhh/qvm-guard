@@ -14,8 +14,8 @@ fi
 
 echo
 echo "== CPU virtualization"
-if grep -m1 -qE 'vmx|svm' /proc/cpuinfo; then
-    grep -m1 -oE 'vmx|svm' /proc/cpuinfo | sed 's/^/flag: /'
+if grep -m1 -qwE 'vmx|svm' /proc/cpuinfo; then
+    grep -m1 -owE 'vmx|svm' /proc/cpuinfo | sed 's/^/flag: /'
 else
     echo "no vmx/svm flag: hardware virtualization is not exposed"
     status=1

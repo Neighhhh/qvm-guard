@@ -115,7 +115,7 @@ Do not fake it. The submission already has:
 
 - QNX's documented `.qvmconf` compatibility fixture;
 - the `qvm dryrun` per-VM vs QVM Guard system-level contrast;
-- a 31-rule test matrix and 109 unit tests;
+- a 31-rule test matrix and 289 unit tests;
 - 1,000,000-input parser fuzzing.
 
 The runtime transcript is a bonus, not the foundation.

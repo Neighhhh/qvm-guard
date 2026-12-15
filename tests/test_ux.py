@@ -79,7 +79,8 @@ class AutoDiscoveryAndDiagnosticsTests(unittest.TestCase):
         code, out, _ = run_cli(["lint", str(MIXED), "--no-auto", "--format", "json"])
         payload = json.loads(out)
         self.assertTrue(payload["host"]["synthetic"])
-        self.assertIn(code, (0, 1, 2))
+        self.assertEqual(code, 2)
+        self.assertIn("QVM004", {item["rule_id"] for item in payload["findings"]})
 
     def test_simulate_auto_discovers_host_and_workloads(self) -> None:
         code, out, _ = run_cli(["simulate", str(MIXED), "--format", "json"])
