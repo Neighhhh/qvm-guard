@@ -20,7 +20,10 @@ jobs:
         run: PYTHONPATH=src python -m qvm_guard lint examples/qnx-docs/qnx8-x86_64-guest.qvmconf
       - name: Simulate fixed example
         run: PYTHONPATH=src python -m qvm_guard simulate examples/mixed-criticality-fixed
-      - name: Verify explain and diff CLI
+      - name: Verify explain, diff, and init CLI
         run: |
           PYTHONPATH=src python -m qvm_guard explain QVM004
           PYTHONPATH=src python -m qvm_guard diff examples/mixed-criticality examples/mixed-criticality-fixed
+          PYTHONPATH=src python -m qvm_guard init /tmp/ci-arm64 --board automotive-arm64
+          PYTHONPATH=src python -m qvm_guard lint /tmp/ci-arm64 --root /tmp/ci-arm64
+          PYTHONPATH=src python -m qvm_guard simulate /tmp/ci-arm64

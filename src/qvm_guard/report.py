@@ -455,7 +455,309 @@ def _render_cpu_topology(system: HypervisorSystem, findings: list[Finding]) -> s
     """
 
 
-def _render_memory(system: HypervisorSystem) -> str:
+def render_topology_graph_svg(system: HypervisorSystem, findings: list[Finding]) -> str:
+    """Render a 3-column SVG architecture graph: VMs <-> pCPUs <-> Host Resources."""
+    if not system.vms:
+        return ""
+
+    conflict_pcpus: set[int] = set()
+    conflict_rules_by_resource: dict[str, str] = {}
+    for finding in findings:
+        if finding.rule_id == "QVM004":
+            match = re.search(r"pCPU (\d+)", finding.message)
+            if match:
+                conflict_pcpus.add(int(match.group(1)))
+        elif finding.rule_id in {"QVM009", "QVM028", "QVM031"}:
+            for quote in re.findall(r"'([^']+)'", finding.message):
+                conflict_rules_by_resource[quote] = finding.rule_id
+            for hx in re.findall(r"0x[0-9a-fA-F]+-0x[0-9a-fA-F]+", finding.message):
+                conflict_rules_by_resource[hx] = finding.rule_id
+            vec = re.search(r"Host interrupt vector (\d+)", finding.message)
+            if vec:
+                conflict_rules_by_resource[f"IRQ {vec.group(1)}"] = finding.rule_id
+
+    # Collect active pCPUs
+    used_pcpus: set[int] = set()
+    vm_pcpu_edges: list[tuple[str, int, int | None]] = []
+    for vm in system.vms:
+        for vcpu in vm.vcpus:
+            targets = sorted(vcpu.pcpus(system.host)) if vcpu.pinned() else []
+            for pcpu in targets:
+                if 0 <= pcpu < system.host.pcpus:
+                    used_pcpus.add(pcpu)
+                    vm_pcpu_edges.append((vm.name, pcpu, vcpu.priority))
+    pcpu_nodes = sorted(used_pcpus) if used_pcpus else list(range(min(4, system.host.pcpus)))
+
+    # Collect host resources (backing files, pass-through ranges/vectors, peers, shmem)
+    resource_owners: dict[str, list[str]] = defaultdict(list)
+    resource_kinds: dict[str, str] = {}
+    for vm in system.vms:
+        for vdev in vm.vdevs:
+            if vdev.hostdev:
+                clean = vdev.hostdev[1:] if vdev.hostdev.startswith("<") else vdev.hostdev
+                resource_owners[clean].append(vm.name)
+                resource_kinds[clean] = "disk/file"
+            if vdev.peer:
+                resource_owners[vdev.peer].append(vm.name)
+                resource_kinds[vdev.peer] = "peer"
+            for create in vdev.shmem_creates:
+                key = f"shmem:{create.name}"
+                resource_owners[key].append(vm.name)
+                resource_kinds[key] = "shmem"
+        for passthrough in vm.passthrough:
+            for loc in passthrough.locations:
+                if loc.kind in {"mem", "io"} and loc.length:
+                    start = loc.host_start if loc.host_start is not None else loc.guest_start
+                    if start is not None:
+                        label = f"{start:#x}-{start + loc.length - 1:#x}"
+                        resource_owners[label].append(vm.name)
+                        resource_kinds[label] = f"pass {loc.kind}"
+                elif loc.kind == "pci" and (loc.host_bdf or loc.guest_bdf):
+                    label = f"pci:{loc.host_bdf or loc.guest_bdf}"
+                    resource_owners[label].append(vm.name)
+                    resource_kinds[label] = "pass pci"
+            for _, host_vec in passthrough.intrs:
+                if host_vec is not None:
+                    label = f"IRQ {host_vec}"
+                    resource_owners[label].append(vm.name)
+                    resource_kinds[label] = "pass intr"
+
+    res_nodes = sorted(resource_owners.keys())
+    max_rows = max(len(system.vms), len(pcpu_nodes), max(1, len(res_nodes)))
+    row_h = 56
+    height = max(210, 64 + max_rows * row_h)
+    width = 1040
+
+    def y_positions(count: int) -> list[float]:
+        if count <= 0:
+            return []
+        usable = height - 76
+        step = usable / count
+        return [48 + step * (i + 0.5) for i in range(count)]
+
+    vm_y = {vm.name: y for vm, y in zip(system.vms, y_positions(len(system.vms)))}
+    pcpu_y = {p: y for p, y in zip(pcpu_nodes, y_positions(len(pcpu_nodes)))}
+    res_y = {r: y for r, y in zip(res_nodes, y_positions(len(res_nodes)))}
+
+    svg_edges: list[str] = []
+    # VM -> pCPU edges
+    seen_vp: set[tuple[str, int]] = set()
+    for vm_name, pcpu, _ in vm_pcpu_edges:
+        if (vm_name, pcpu) in seen_vp:
+            continue
+        seen_vp.add((vm_name, pcpu))
+        vm = _vm_by_name(system, vm_name)
+        is_conflict = pcpu in conflict_pcpus
+        stroke = "#f85149" if is_conflict else (_vm_color(system, vm) if vm else "#58a6ff")
+        stroke_w = "2.2" if is_conflict else "1.6"
+        opacity = "0.95" if is_conflict else "0.6"
+        y1 = vm_y[vm_name]
+        y2 = pcpu_y[pcpu]
+        svg_edges.append(
+            f'<path d="M 248 {y1:.1f} C 340 {y1:.1f}, 360 {y2:.1f}, 442 {y2:.1f}" '
+            f'fill="none" stroke="{stroke}" stroke-width="{stroke_w}" opacity="{opacity}"/>'
+        )
+
+    # VM -> Resource edges (routed cleanly across the graph)
+    for res_name in res_nodes:
+        owners = sorted(set(resource_owners[res_name]))
+        is_conflict = len(owners) > 1 or res_name in conflict_rules_by_resource
+        y2 = res_y[res_name]
+        for vm_name in owners:
+            vm = _vm_by_name(system, vm_name)
+            stroke = "#f85149" if is_conflict else (_vm_color(system, vm) if vm else "#58a6ff")
+            stroke_w = "2.2" if is_conflict else "1.4"
+            dash = ' stroke-dasharray="5,3"' if is_conflict else ""
+            # Connect from right side of VM's first pCPU (or directly across if floating)
+            vm_pcpus = [p for vn, p, _ in vm_pcpu_edges if vn == vm_name]
+            y1 = pcpu_y[vm_pcpus[0]] if vm_pcpus else vm_y[vm_name]
+            x1 = 598 if vm_pcpus else 248
+            svg_edges.append(
+                f'<path d="M {x1} {y1:.1f} C {x1 + 95} {y1:.1f}, 695 {y2:.1f}, 762 {y2:.1f}" '
+                f'fill="none" stroke="{stroke}" stroke-width="{stroke_w}" opacity="0.85"{dash}/>'
+            )
+
+    svg_nodes: list[str] = []
+    # Column titles
+    svg_nodes.append('<text x="24" y="24" fill="#8b949e" font-size="11" font-weight="700" letter-spacing="1">GUEST VMS</text>')
+    svg_nodes.append('<text x="442" y="24" fill="#8b949e" font-size="11" font-weight="700" letter-spacing="1">HOST PCPUS</text>')
+    svg_nodes.append('<text x="762" y="24" fill="#8b949e" font-size="11" font-weight="700" letter-spacing="1">HOST RESOURCES &amp; IPC</text>')
+
+    for vm in system.vms:
+        y = vm_y[vm.name]
+        color = _vm_color(system, vm)
+        crit = system.host.criticality.get(vm.name, "")
+        crit_label = f" [{crit}]" if crit else ""
+        detail = f"{len(vm.vcpus)} vCPU · {format_bytes(vm.ram_bytes)}"
+        svg_nodes.append(
+            f'<g>'
+            f'<rect x="24" y="{y - 21:.1f}" width="224" height="42" rx="8" fill="#161b22" stroke="{color}" stroke-width="1.6"/>'
+            f'<rect x="24" y="{y - 21:.1f}" width="5" height="42" rx="2" fill="{color}"/>'
+            f'<text x="38" y="{y - 3:.1f}" fill="#e6edf3" font-size="12" font-weight="700">{_e(vm.name)}{_e(crit_label)}</text>'
+            f'<text x="38" y="{y + 13:.1f}" fill="#8b949e" font-size="10.5">{_e(detail)}</text>'
+            f'</g>'
+        )
+
+    for pcpu in pcpu_nodes:
+        y = pcpu_y[pcpu]
+        is_conflict = pcpu in conflict_pcpus
+        stroke = "#f85149" if is_conflict else "#30363d"
+        fill = "rgba(248,81,73,0.12)" if is_conflict else "#161b22"
+        users = [
+            f"{vn}:p{pr}" if pr is not None else vn
+            for vn, p, pr in vm_pcpu_edges
+            if p == pcpu
+        ]
+        sub = f"{len(users)} vCPU · CONFLICT" if is_conflict else (f"{len(users)} vCPU" if users else "idle")
+        sub_color = "#ff7b72" if is_conflict else "#8b949e"
+        svg_nodes.append(
+            f'<g>'
+            f'<rect x="442" y="{y - 19:.1f}" width="156" height="38" rx="8" fill="{fill}" stroke="{stroke}" stroke-width="1.5"/>'
+            f'<text x="456" y="{y - 2:.1f}" fill="#e6edf3" font-size="12" font-weight="700">pCPU {pcpu}</text>'
+            f'<text x="456" y="{y + 12:.1f}" fill="{sub_color}" font-size="10.5">{_e(sub)}</text>'
+            f'</g>'
+        )
+
+    if not res_nodes:
+        y = height / 2
+        svg_nodes.append(
+            f'<rect x="762" y="{y - 18:.1f}" width="254" height="36" rx="8" fill="#161b22" stroke="#30363d" stroke-dasharray="4,3"/>'
+            f'<text x="778" y="{y + 4:.1f}" fill="#8b949e" font-size="11">No shared/pass-through resources</text>'
+        )
+    else:
+        for res_name in res_nodes:
+            y = res_y[res_name]
+            owners = sorted(set(resource_owners[res_name]))
+            is_conflict = len(owners) > 1 or res_name in conflict_rules_by_resource
+            stroke = "#f85149" if is_conflict else "#30363d"
+            fill = "rgba(248,81,73,0.12)" if is_conflict else "#161b22"
+            kind = resource_kinds.get(res_name, "resource")
+            tag = conflict_rules_by_resource.get(res_name, "SHARED") if is_conflict else kind
+            short_name = res_name if len(res_name) <= 28 else "..." + res_name[-25:]
+            sub = f"{tag} · {', '.join(owners)}"
+            if len(sub) > 36:
+                sub = sub[:33] + "..."
+            svg_nodes.append(
+                f'<g>'
+                f'<rect x="762" y="{y - 19:.1f}" width="254" height="38" rx="8" fill="{fill}" stroke="{stroke}" stroke-width="1.5"/>'
+                f'<text x="774" y="{y - 2:.1f}" fill="#e6edf3" font-size="11.5" font-weight="650" font-family="ui-monospace,SFMono-Regular,Menlo,monospace">{_e(short_name)}</text>'
+                f'<text x="774" y="{y + 12:.1f}" fill="{"#ff7b72" if is_conflict else "#8b949e"}" font-size="10">{_e(sub)}</text>'
+                f'</g>'
+            )
+
+    return f"""
+    <div class="topo-graph">
+      <svg viewBox="0 0 {width} {height}" role="img" aria-label="System resource and inter-VM topology graph">
+        {''.join(svg_edges)}
+        {''.join(svg_nodes)}
+      </svg>
+    </div>
+    """
+
+
+def render_memory_maps_html(system: HypervisorSystem, findings: list[Finding]) -> str:
+    """Render compressed per-VM guest-physical address map SVGs (RAM/ROM/MMIO/LAPIC)."""
+    conflict_vms = {
+        f.vm for f in findings if f.rule_id in {"QVM007", "QVM011", "QVM029"} and f.vm
+    }
+    cards: list[str] = []
+    for vm in system.vms:
+        entries: list[tuple[int, int, str, str, str]] = []
+        # (start, end, kind, label, color)
+        for region in vm.memory:
+            start = region.resolved_start if region.resolved_start is not None else (region.start or 0)
+            end = start + region.length
+            color = {"ram": "#2f81f7", "rom": "#a371f7", "reserve": "#6e7681"}.get(region.kind, "#58a6ff")
+            entries.append((start, end, region.kind, f"{region.kind.upper()} {format_bytes(region.length)}", color))
+        for vdev in vm.vdevs:
+            if vdev.loc is not None:
+                start, length = vdev.loc
+                end = start + (length if length > 0 else 0x1000)
+                entries.append((start, end, "vdev", f"vdev:{vdev.display_name}", "#d29922"))
+        for passthrough in vm.passthrough:
+            for loc in passthrough.locations:
+                if loc.kind == "mem" and loc.guest_start is not None and loc.length:
+                    entries.append(
+                        (
+                            loc.guest_start,
+                            loc.guest_start + loc.length,
+                            "pass",
+                            f"pass:{loc.guest_start:#x}",
+                            "#39c5cf",
+                        )
+                    )
+        if system.host.arch == "x86_64":
+            entries.append((0xFEE00000, 0xFEE01000, "lapic", "x86 LAPIC", "#8b949e"))
+        if not entries:
+            continue
+
+        entries.sort(key=lambda item: (item[0], item[1]))
+        # Detect overlaps for visual red outline
+        overlap_flags = [False] * len(entries)
+        for i in range(len(entries)):
+            for j in range(i + 1, len(entries)):
+                if entries[i][2] == "lapic" and entries[j][2] == "lapic":
+                    continue
+                if entries[i][0] < entries[j][1] and entries[j][0] < entries[i][1]:
+                    if not (entries[i][2] == "lapic" and entries[j][2] not in {"ram", "rom"}):
+                        if not (entries[j][2] == "lapic" and entries[i][2] not in {"ram", "rom"}):
+                            overlap_flags[i] = True
+                            overlap_flags[j] = True
+
+        # Render cleanly as evenly spaced proportional address bands so low/MMIO/high are all readable
+        n = len(entries)
+        gap = 8
+        total_w = 960
+        box_w = max(84, (total_w - gap * (n - 1)) / n)
+        svg_w = max(total_w, int(n * box_w + gap * (n - 1)))
+        blocks: list[str] = []
+        for idx, (start, end, kind, label, color) in enumerate(entries):
+            x = idx * (box_w + gap)
+            is_bad = overlap_flags[idx]
+            stroke = "#f85149" if is_bad else color
+            fill = "rgba(248,81,73,0.18)" if is_bad else "rgba(255,255,255,0.03)"
+            short_lbl = label if len(label) <= 18 else label[:15] + "..."
+            addr_lbl = f"{start:#x}"
+            blocks.append(
+                f'<g>'
+                f'<rect x="{x:.1f}" y="18" width="{box_w:.1f}" height="40" rx="6" fill="{fill}" stroke="{stroke}" stroke-width="{"2" if is_bad else "1.4"}"/>'
+                f'<rect x="{x:.1f}" y="18" width="{box_w:.1f}" height="5" rx="2" fill="{stroke}"/>'
+                f'<text x="{x + 8:.1f}" y="38" fill="#e6edf3" font-size="10.5" font-weight="650">{_e(short_lbl)}</text>'
+                f'<text x="{x + 8:.1f}" y="52" fill="{"#ff7b72" if is_bad else "#8b949e"}" font-size="9.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace">{_e(addr_lbl)}</text>'
+                f'<title>{_e(label)}: {start:#x}..{end - 1:#x}{" (OVERLAP)" if is_bad else ""}</title>'
+                f'</g>'
+            )
+
+        has_conflict = vm.name in conflict_vms or any(overlap_flags)
+        badge = (
+            '<span class="badge critical">address overlap</span>'
+            if has_conflict
+            else '<span class="badge ok">disjoint map</span>'
+        )
+        cards.append(
+            f"""
+            <div class="mem-map-card">
+              <div class="mem-map-head">
+                <span><span class="dot" style="background:{_vm_color(system, vm)}"></span><strong>{_e(vm.name)}</strong> <span class="muted small">guest-physical address space</span></span>
+                {badge}
+              </div>
+              <svg viewBox="0 0 {svg_w} 68" class="mem-map-svg" role="img" aria-label="{_e(vm.name)} guest physical address map">
+                {''.join(blocks)}
+              </svg>
+            </div>
+            """
+        )
+
+    if not cards:
+        return ""
+    return f"""
+    <div class="mem-maps">
+      {''.join(cards)}
+    </div>
+    """
+
+
+def _render_memory(system: HypervisorSystem, findings: list[Finding] | None = None) -> str:
     host_bytes = system.host.memory_bytes
     reserve_bytes = system.host.reserve_bytes
     budget = max(0, host_bytes - reserve_bytes)
@@ -504,6 +806,7 @@ def _render_memory(system: HypervisorSystem) -> str:
       <thead><tr><th>VM</th><th>RAM</th><th>ROM</th><th>Regions</th><th>vCPUs</th><th>vdevs</th></tr></thead>
       <tbody>{rows}</tbody>
     </table>
+    {render_memory_maps_html(system, findings or [])}
     """
 
 
@@ -659,18 +962,30 @@ def _render_simulation(system: HypervisorSystem, simulation: SimulationResult | 
         )
         rects: list[str] = []
         for segment in pcpu.segments:
-            vm = _vm_by_name(system, segment.vm)
-            color = _vm_color(system, vm) if vm else "#8b949e"
+            if segment.vm == "__switch__":
+                color = "#6e7681"
+                title = f"context switch {segment.start}-{segment.end} us"
+            else:
+                vm = _vm_by_name(system, segment.vm)
+                color = _vm_color(system, vm) if vm else "#8b949e"
+                title = f"{segment.vm}/vCPU{segment.vcpu} {segment.start}-{segment.end} us"
             x = segment.start / simulation.horizon_us * 1000
             width = max(0.4, (segment.end - segment.start) / simulation.horizon_us * 1000)
-            title = (
-                f"{segment.vm}/vCPU{segment.vcpu} "
-                f"{segment.start}-{segment.end} us"
-            )
             rects.append(
-                f'<rect x="{x:.2f}" y="3" width="{width:.2f}" height="22" rx="2" '
+                f'<rect x="{x:.2f}" y="4" width="{width:.2f}" height="20" rx="2" '
                 f'fill="{color}"><title>{_e(title)}</title></rect>'
             )
+        # Overlay crisp vertical red dashed cutoff markers for missed deadlines on this pCPU
+        markers: list[str] = []
+        for ev in simulation.deadline_events:
+            if ev.pcpu == pcpu.pcpu and ev.missed and ev.time_us <= simulation.horizon_us:
+                dx = ev.time_us / simulation.horizon_us * 1000
+                markers.append(
+                    f'<line x1="{dx:.2f}" y1="0" x2="{dx:.2f}" y2="28" stroke="#f85149" '
+                    f'stroke-width="1.3" stroke-dasharray="2.2,1.6">'
+                    f'<title>MISSED DEADLINE: {_e(ev.vm)}/vCPU{ev.vcpu} at {ev.time_us} us</title></line>'
+                    f'<polygon points="{dx - 2.6:.2f},0 {dx + 2.6:.2f},0 {dx:.2f},4.2" fill="#f85149"/>'
+                )
         gantt_rows.append(
             f"""
             <div class="gantt-row">
@@ -681,6 +996,7 @@ def _render_simulation(system: HypervisorSystem, simulation: SimulationResult | 
                   <rect x="0" y="0" width="1000" height="28" fill="#1c2330" rx="3"/>
                   {grid}
                   {''.join(rects)}
+                  {''.join(markers)}
                 </svg>
               </div>
             </div>
@@ -707,6 +1023,10 @@ def _render_simulation(system: HypervisorSystem, simulation: SimulationResult | 
         legend_items.append(
             f'<span><i class="dot" style="background:{color}"></i>{_e(workload.vm)}</span>'
         )
+    if any(ev.missed for ev in simulation.deadline_events):
+        legend_items.append(
+            '<span><i class="dot" style="background:#f85149"></i>missed deadline cutoff</span>'
+        )
     legend = f'<div class="legend">{"".join(legend_items)}</div>' if legend_items else ""
 
     rows: list[str] = []
@@ -719,13 +1039,16 @@ def _render_simulation(system: HypervisorSystem, simulation: SimulationResult | 
             pcpu_text = "affinity " + ",".join(str(pcpu) for pcpu in task.affinity)
         utilization = f"{task.runtime_us / simulation.horizon_us * 100:.1f}%"
         row_class = ' class="miss-row"' if task.missed else ""
+        wcrt_text = f"{task.wcrt_us} us" if task.wcrt_us is not None else "—"
+        slack_cls = "slack-bad" if task.slack_us < 0 else "slack-ok"
+        slack_text = f"{task.slack_us:+d} us"
         rows.append(
             f"""
             <tr{row_class}>
               <td>{_e(task.vm)}</td>
               <td>vCPU{task.vcpu}</td>
               <td>{_e(pcpu_text)}</td>
-              <td>{task.priority}</td>
+              <td>{task.priority}{_e(task.policy)}</td>
               <td>{task.period_us} us</td>
               <td>{task.exec_us} us</td>
               <td>{task.jobs}</td>
@@ -735,18 +1058,20 @@ def _render_simulation(system: HypervisorSystem, simulation: SimulationResult | 
               <td>{task.missed}</td>
               <td>{utilization}</td>
               <td>{task.max_response_us} us</td>
+              <td>{wcrt_text}</td>
+              <td class="{slack_cls}">{slack_text}</td>
             </tr>
             """
         )
 
     table = (
         f"""
-        <table>
+        <table class="sim-table">
           <thead><tr>
             <th>VM</th><th>vCPU</th><th>pCPU</th><th>Prio</th>
             <th>Period</th><th>Exec</th><th>Jobs</th><th>On time</th><th>Late</th>
-            <th>Unfinished</th><th>Deadline misses</th>
-            <th>Util</th><th>Max response</th>
+            <th>Unfinished</th><th>Misses</th>
+            <th>Util</th><th>Max resp</th><th>WCRT (RTA)</th><th>Slack</th>
           </tr></thead>
           <tbody>{''.join(rows)}</tbody>
         </table>
@@ -754,6 +1079,24 @@ def _render_simulation(system: HypervisorSystem, simulation: SimulationResult | 
         if rows
         else '<div class="empty">No workloads matched the configured vCPUs.</div>'
     )
+
+    meta_pills: list[str] = []
+    if simulation.hyperperiod_us:
+        meta_pills.append(
+            f'<span class="badge {"ok" if simulation.covers_hyperperiod else "warning"}">'
+            f'Hyperperiod {simulation.hyperperiod_us} us</span>'
+        )
+    if simulation.aps_active:
+        meta_pills.append(
+            f'<span class="badge info">APS active ({simulation.aps_window_us} us window)</span>'
+        )
+    if simulation.sporadic_active:
+        meta_pills.append('<span class="badge info">Sporadic server active</span>')
+    if simulation.switch_overhead_us:
+        meta_pills.append(
+            f'<span class="badge muted">Switch overhead {simulation.switch_overhead_us} us</span>'
+        )
+    meta_bar = f'<div class="meta-pills">{"".join(meta_pills)}</div>' if meta_pills else ""
 
     affinity_note = ""
     if any(len(task.affinity) > 1 for task in simulation.tasks):
@@ -764,16 +1107,18 @@ def _render_simulation(system: HypervisorSystem, simulation: SimulationResult | 
 
     return f"""
     {cards}
+    {meta_bar}
     {callout}
     {gantt}
     {legend}
     {table}
     <div class="sim-note">
       Global fixed-priority preemptive vCPU model with affinity; unspecified policy defaults to
-      round-robin (timeslice {simulation.rr_quantum_us} us), explicit f is FIFO, and o is treated as
-      round-robin. It does not model interrupts, host threads, cache effects,
-      context-switch cost, or the guest scheduler. Use it to compare placements, not as a
-      QNX timing guarantee.
+      round-robin (timeslice {simulation.rr_quantum_us} us), explicit f is FIFO, o is round-robin,
+      s models QNX sporadic budget depletion/replenishment, and APS partitions enforce sliding-window
+      budgets when declared in host.json. WCRT is exact fixed-priority Response-Time Analysis for
+      pinned single-core tasks. Excludes hardware interrupts, host service threads, cache effects,
+      and guest-internal schedulers.
     </div>
     {affinity_note}
     """
@@ -1026,6 +1371,16 @@ def render_html(
   .verdict.warn {{ border-color:rgba(210,153,34,.45); background:rgba(210,153,34,.08); }}
   .verdict.good {{ border-color:rgba(63,185,80,.45); background:rgba(63,185,80,.08); }}
   .verdict-row {{ display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:4px; color:#e6edf3; }}
+  .meta-pills {{ display:flex; flex-wrap:wrap; gap:8px; margin:0 0 10px; }}
+  .slack-bad {{ color:var(--critical); font-weight:700; white-space:nowrap; }}
+  .slack-ok {{ color:var(--ok); font-weight:600; white-space:nowrap; }}
+  table.sim-table th, table.sim-table td {{ white-space:nowrap; padding:8px 8px; font-size:12px; }}
+  .topo-graph {{ background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:12px 14px; overflow-x:auto; }}
+  .topo-graph svg {{ display:block; width:100%; height:auto; min-width:680px; }}
+  .mem-maps {{ display:flex; flex-direction:column; gap:10px; margin-top:14px; }}
+  .mem-map-card {{ background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:10px 14px; overflow-x:auto; }}
+  .mem-map-head {{ display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:6px; }}
+  .mem-map-svg {{ display:block; width:100%; height:68px; min-width:640px; }}
   footer {{ margin-top:40px; color:var(--muted); font-size:12px; border-top:1px solid var(--border); padding-top:14px; }}
   @media (max-width:1000px) {{ .cpu-grid {{ grid-template-columns:repeat(4,minmax(0,1fr)); }} }}
   @media (max-width:720px) {{
@@ -1061,14 +1416,17 @@ def render_html(
 
   {_render_suppressed(suppressed or [])}
 
+  <h2>System resource &amp; inter-VM topology</h2>
+  {render_topology_graph_svg(system, findings)}
+
   <h2>CPU topology</h2>
   {_render_cpu_topology(system, findings)}
 
   <h2>Scheduling what-if</h2>
   {_render_simulation(system, simulation)}
 
-  <h2>Memory budget</h2>
-  {_render_memory(system)}
+  <h2>Memory budget &amp; guest-physical address maps</h2>
+  {_render_memory(system, findings)}
 
   <h2>Host paths and vdev backends</h2>
   {_render_devices(system)}

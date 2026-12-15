@@ -4,6 +4,7 @@ import argparse
 import json
 import sys
 import sysconfig
+import time
 from pathlib import Path
 
 from . import __version__
@@ -22,12 +23,14 @@ from .rules import (
     summarize,
 )
 from .sarif import render_sarif
+from .scaffold import BOARD_PROFILES, scaffold_project
 from .simulation import (
     DEFAULT_RR_QUANTUM_US,
     load_workloads,
     render_text as render_simulation_text,
     simulate,
 )
+from .studio import serve_studio
 
 
 def _load_paths(paths: list[str]) -> list[Path]:
@@ -151,6 +154,8 @@ def _build_simulation(
     workloads_path: str | None,
     horizon_us: int | None = None,
     rr_quantum_us: int | None = None,
+    aps_window_us: int | None = None,
+    switch_overhead_us: int = 0,
 ):
     if not workloads_path:
         return None
@@ -162,6 +167,8 @@ def _build_simulation(
         workloads,
         horizon,
         rr_quantum_us=rr_quantum_us or DEFAULT_RR_QUANTUM_US,
+        aps_window_us=aps_window_us,
+        switch_overhead_us=switch_overhead_us,
     )
 
 
@@ -173,6 +180,8 @@ def _cmd_report(args) -> int:
         _resolve_workloads_path(args),
         getattr(args, "horizon_us", None),
         getattr(args, "rr_quantum_us", None),
+        getattr(args, "aps_window_us", None),
+        getattr(args, "switch_overhead_us", 0),
     )
     dryrun = None
     if getattr(args, "qvm_dryrun_log", None):
@@ -195,7 +204,12 @@ def _cmd_simulate(args) -> int:
     system = _build(args)
     workloads_path = _resolve_workloads_path(args)
     simulation = _build_simulation(
-        system, workloads_path, args.horizon_us, getattr(args, "rr_quantum_us", None)
+        system,
+        workloads_path,
+        args.horizon_us,
+        getattr(args, "rr_quantum_us", None),
+        getattr(args, "aps_window_us", None),
+        getattr(args, "switch_overhead_us", 0),
     )
     if simulation is None:
         raise ValueError(
@@ -213,14 +227,26 @@ def _cmd_simulate(args) -> int:
 def _cmd_fix(args) -> int:
     system = _build(args)
     findings = lint(system)
+    strategy = getattr(args, "strategy", "isolate")
+    dry_run = bool(getattr(args, "dry_run", False))
     print("Before fix:")
     print(render_text(system, findings, host_source=getattr(args, "_resolved_host", None)))
     print()
 
-    result = write_fixed(system, Path(args.out))
-    print(f"Wrote {len(result.files)} fixed config(s) to {result.output_dir}")
-    if result.diff_path:
-        print(f"Diff: {result.diff_path}")
+    result = write_fixed(
+        system,
+        None if dry_run else Path(args.out),
+        strategy=strategy,
+        dry_run=dry_run,
+    )
+    if dry_run:
+        print(f"Dry run (strategy={strategy}; no files written):")
+        if result.diff_text.strip():
+            print(result.diff_text.rstrip())
+    else:
+        print(f"Wrote {len(result.files)} fixed config(s) to {result.output_dir} (strategy={strategy})")
+        if result.diff_path:
+            print(f"Diff: {result.diff_path}")
     if result.applied:
         print("Applied:")
         for item in result.applied:
@@ -344,6 +370,94 @@ def _cmd_verify(args) -> int:
     return exit_code(findings)
 
 
+def _cmd_init(args) -> int:
+    target = Path(args.dir)
+    written = scaffold_project(target, board=args.board, include_ci=not args.no_ci)
+    print(f"Initialized QVM Guard project ({args.board}) in {target}")
+    for path in written:
+        print(f"  + {path}")
+    print()
+    print("Next steps:")
+    print(f"  qvm-guard lint {target}")
+    print(f"  qvm-guard simulate {target}")
+    print(f"  qvm-guard studio {target}")
+    return 0
+
+
+def _cmd_studio(args) -> int:
+    return serve_studio(
+        Path(args.dir),
+        host=args.bind,
+        port=args.port,
+        open_browser=not args.no_open,
+    )
+
+
+def _snapshot_mtimes(paths: list[str]) -> dict[str, int]:
+    snap: dict[str, int] = {}
+    for raw in paths:
+        path = Path(raw)
+        targets = (
+            list(path.glob("*.qvmconf")) + [path / "host.json", path / "workloads.json"]
+            if path.is_dir()
+            else [path]
+        )
+        for item in targets:
+            if item.is_file():
+                try:
+                    snap[str(item.resolve())] = item.stat().st_mtime_ns
+                except OSError:
+                    pass
+    return snap
+
+
+def _cmd_watch(args) -> int:
+    interval = max(0.1, float(args.interval))
+    last_snap: dict[str, int] | None = None
+    runs = 0
+    try:
+        while True:
+            snap = _snapshot_mtimes(args.paths)
+            if snap != last_snap:
+                last_snap = snap
+                runs += 1
+                if runs > 1:
+                    print("\n" + "=" * 72)
+                print(f"[watch] validating {', '.join(args.paths)}...")
+                try:
+                    system = _build(args)
+                    active, suppressed = _lint_for_args(system, args)
+                    print(
+                        render_text(
+                            system,
+                            active,
+                            suppressed=suppressed,
+                            host_source=getattr(args, "_resolved_host", None),
+                        )
+                    )
+                    wl = _resolve_workloads_path(args)
+                    if wl:
+                        sim = _build_simulation(
+                            system,
+                            wl,
+                            getattr(args, "horizon_us", None),
+                            getattr(args, "rr_quantum_us", None),
+                            getattr(args, "aps_window_us", None),
+                            getattr(args, "switch_overhead_us", 0),
+                        )
+                        if sim is not None:
+                            print()
+                            print(render_simulation_text(sim))
+                except (FileNotFoundError, ValueError, json.JSONDecodeError) as exc:
+                    print(f"qvm-guard: error: {exc}", file=sys.stderr)
+                if args.once:
+                    return 0
+            time.sleep(interval)
+    except KeyboardInterrupt:
+        print("\nStopped watch mode.")
+        return 0
+
+
 def _cmd_explain(args) -> int:
     if args.list or not args.rule:
         if args.format == "json":
@@ -462,6 +576,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_RR_QUANTUM_US,
         help=f"round-robin timeslice in microseconds (default {DEFAULT_RR_QUANTUM_US})",
     )
+    report_parser.add_argument("--aps-window-us", type=int, help="override QNX APS sliding window in microseconds")
+    report_parser.add_argument("--switch-overhead-us", type=int, default=0, help="vCPU context-switch overhead in microseconds")
     report_parser.add_argument(
         "--qvm-dryrun-log",
         help="qnx/validate-with-qvm.sh output to compare with static lint",
@@ -488,6 +604,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_RR_QUANTUM_US,
         help=f"round-robin timeslice in microseconds (default {DEFAULT_RR_QUANTUM_US})",
     )
+    simulate_parser.add_argument("--aps-window-us", type=int, help="override QNX APS sliding window in microseconds")
+    simulate_parser.add_argument("--switch-overhead-us", type=int, default=0, help="vCPU context-switch overhead in microseconds")
     simulate_parser.add_argument("--format", choices=("text", "json"), default="text")
     simulate_parser.set_defaults(func=_cmd_simulate)
 
@@ -496,6 +614,13 @@ def build_parser() -> argparse.ArgumentParser:
     fix_parser.add_argument("--host", help="host resource manifest (JSON; auto-discovers host.json)")
     fix_parser.add_argument("--root", help="root directory for guest image checks")
     fix_parser.add_argument("--no-auto", action="store_true", help="disable host.json auto-discovery")
+    fix_parser.add_argument(
+        "--strategy",
+        choices=("isolate", "reprioritize", "aps"),
+        default="isolate",
+        help="isolate = move best-effort off safety cores; reprioritize = raise safety + APS; aps = assign APS partitions",
+    )
+    fix_parser.add_argument("--dry-run", action="store_true", help="print unified diff without writing files")
     fix_parser.add_argument("--out", default="qvm-guard-fixed", help="output directory")
     fix_parser.set_defaults(func=_cmd_fix)
 
@@ -566,6 +691,41 @@ def build_parser() -> argparse.ArgumentParser:
     explain_parser.add_argument("--list", action="store_true", help="list all rules by category")
     explain_parser.add_argument("--format", choices=("text", "json"), default="text")
     explain_parser.set_defaults(func=_cmd_explain)
+
+    init_parser = subparsers.add_parser(
+        "init", help="scaffold a clean QNX Hypervisor 8.0 starter workspace for a target board"
+    )
+    init_parser.add_argument("dir", help="target directory to create")
+    init_parser.add_argument(
+        "--board",
+        choices=BOARD_PROFILES,
+        default="automotive-x86",
+        help="hardware profile (default: automotive-x86)",
+    )
+    init_parser.add_argument("--no-ci", action="store_true", help="omit .github/workflows/qvm-guard.yml")
+    init_parser.set_defaults(func=_cmd_init)
+
+    studio_parser = subparsers.add_parser(
+        "studio", help="launch the local interactive web workbench backed by the Python engine"
+    )
+    studio_parser.add_argument("dir", nargs="?", default="examples/mixed-criticality", help="config directory")
+    studio_parser.add_argument("--port", type=int, default=8765, help="HTTP port (default 8765)")
+    studio_parser.add_argument("--bind", default="127.0.0.1", help="bind address (default 127.0.0.1)")
+    studio_parser.add_argument("--no-open", action="store_true", help="do not open a browser automatically")
+    studio_parser.set_defaults(func=_cmd_studio)
+
+    watch_parser = subparsers.add_parser(
+        "watch", help="re-run lint and simulation automatically whenever config files change"
+    )
+    watch_parser.add_argument("paths", nargs="+", help=".qvmconf files or directories")
+    watch_parser.add_argument("--host", help="host resource manifest (JSON; auto-discovers host.json)")
+    watch_parser.add_argument("--root", help="root directory for guest image checks")
+    watch_parser.add_argument("--workloads", help="workload JSON (auto-discovers workloads.json)")
+    watch_parser.add_argument("--no-auto", action="store_true", help="disable auto-discovery")
+    watch_parser.add_argument("--interval", type=float, default=0.5, help="poll interval in seconds")
+    watch_parser.add_argument("--once", action="store_true", help="run once and exit (useful for testing)")
+    watch_parser.add_argument("--ignore", action="append", default=[], metavar="RULE[,RULE...]")
+    watch_parser.set_defaults(func=_cmd_watch)
 
     host_parser = subparsers.add_parser("host", help="generate a starter host manifest")
     host_parser.add_argument("--out", default="host.json", help="output JSON path")

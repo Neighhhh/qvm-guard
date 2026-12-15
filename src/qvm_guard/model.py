@@ -9,6 +9,22 @@ from .parser import Context, Directive, ParsedFile, parse_file
 from .util import parse_address, parse_int, parse_int_list, parse_length, parse_range, resolve_arg
 
 
+@dataclass(frozen=True)
+class SporadicParams:
+    low_priority: int
+    max_replenishments: int
+    replenishment_period_us: int
+    initial_budget_us: int
+
+    def to_dict(self) -> dict:
+        return {
+            "low_priority": self.low_priority,
+            "max_replenishments": self.max_replenishments,
+            "replenishment_period_us": self.replenishment_period_us,
+            "initial_budget_us": self.initial_budget_us,
+        }
+
+
 @dataclass
 class VCPU:
     index: int
@@ -18,6 +34,7 @@ class VCPU:
     policy: str | None = None
     sched_raw: str | None = None
     partition: str | None = None
+    sporadic: SporadicParams | None = None
     source: Path | None = None
     line: int | None = None
     directive: Directive | None = None
@@ -173,34 +190,63 @@ def _context_index(directive: Directive, kind: str) -> str | None:
     return None
 
 
-def _parse_sched(args: list[str]) -> tuple[int | None, str | None, str | None]:
+def _parse_sched(
+    args: list[str],
+) -> tuple[int | None, str | None, str | None, SporadicParams | None]:
     if not args:
-        return None, None, None
+        return None, None, None, None
     raw = " ".join(args)
     first = args[0]
     policy: str | None = None
+    sporadic: SporadicParams | None = None
 
-    if len(args) >= 5:
+    # QNX sporadic form:
+    #   sched normal_prio, low_prio, max_repl, repl_period_us, init_budget_us [s]
+    # or space-separated numbers.
+    flat_tokens = [
+        tok.strip()
+        for part in args
+        for tok in part.split(",")
+        if tok.strip()
+    ]
+    numeric_tokens: list[int] = []
+    for tok in flat_tokens:
+        if re.fullmatch(r"\d+", tok):
+            numeric_tokens.append(int(tok, 10))
+        elif re.fullmatch(r"\d+[sS]", tok):
+            numeric_tokens.append(int(tok[:-1], 10))
+            policy = "s"
+        elif tok.lower() in {"r", "f", "o", "s"}:
+            policy = tok.lower()
+
+    if len(numeric_tokens) >= 5:
         policy = "s"
+        sporadic = SporadicParams(
+            low_priority=numeric_tokens[1],
+            max_replenishments=max(1, numeric_tokens[2]),
+            replenishment_period_us=max(1, numeric_tokens[3]),
+            initial_budget_us=max(1, numeric_tokens[4]),
+        )
+        return numeric_tokens[0], policy, raw, sporadic
 
     match = re.match(r"^(\d+)([a-zA-Z])?$", first)
     if match:
         priority_text = match.group(1)
         suffix = match.group(2)
         if suffix:
-            policy = suffix
+            policy = suffix.lower()
     else:
         priority_text = re.match(r"^(\d+)", first).group(1) if re.match(r"^(\d+)", first) else ""
 
-    if len(args) >= 2 and args[1] in {"r", "f", "o", "s"}:
-        policy = args[1]
+    if len(args) >= 2 and args[1].lower() in {"r", "f", "o", "s"}:
+        policy = args[1].lower()
 
     try:
         priority = int(priority_text, 10) if priority_text else None
     except ValueError:
         priority = None
 
-    return priority, policy, raw
+    return priority, policy, raw, sporadic
 
 
 def _parse_memory(kind: str, directive: Directive) -> MemoryRegion | None:
@@ -383,7 +429,12 @@ def _build_vcpu(vm: VM, index: str, cpu_directive: Directive | None, subdirectiv
                     (f"invalid runmask value {raw!r}", directive.file, directive.line)
                 )
         elif directive.option == "sched":
-            vcpu.priority, vcpu.policy, vcpu.sched_raw = _parse_sched(directive.args)
+            (
+                vcpu.priority,
+                vcpu.policy,
+                vcpu.sched_raw,
+                vcpu.sporadic,
+            ) = _parse_sched(directive.args)
         elif directive.option == "partition":
             vcpu.partition = directive.args[0] if directive.args else None
 

@@ -19,6 +19,8 @@ class Host:
     devices: dict[str, dict] = field(default_factory=dict)
     asinfo: dict[str, dict] = field(default_factory=dict)
     criticality: dict[str, str] = field(default_factory=dict)
+    aps_partitions: dict[str, dict] = field(default_factory=dict)
+    aps_window_us: int = 1000
     synthetic: bool = False
 
     def cluster_pcpus(self, name: str) -> list[int] | None:
@@ -146,6 +148,42 @@ def parse_qnx_dump(
     if memory_bytes <= 0:
         memory_bytes = 16 * 1024**3
 
+    aps_partitions: dict[str, dict] = {}
+    aps_window_us = 1000
+    window_match = re.search(r"window\s*size\s*[:=]\s*(\d+)\s*(ms|us)", text, re.IGNORECASE)
+    if window_match:
+        win_val = int(window_match.group(1))
+        aps_window_us = win_val * 1000 if window_match.group(2).lower() == "ms" else win_val
+
+    for line in text.splitlines():
+        aps_kv = re.search(
+            r"\bpartition\s*[=:]\s*([^\s,]+).*?\bbudget\s*[=:]\s*(\d+(?:\.\d+)?)%",
+            line,
+            re.IGNORECASE,
+        )
+        if aps_kv:
+            aps_partitions[aps_kv.group(1).strip("'\"")] = {
+                "budget_percent": float(aps_kv.group(2))
+            }
+            continue
+        aps_row = re.match(
+            r"^\s*([A-Za-z_][A-Za-z0-9_.-]{1,31})\s+(\d+(?:\.\d+)?)%\s+(?:\d+(?:\.\d+)?\s*(?:ms|us|%)|--)\b",
+            line,
+        )
+        if aps_row and aps_row.group(1).lower() not in {"total", "partition", "name", "cpu", "freemem"}:
+            aps_partitions[aps_row.group(1)] = {"budget_percent": float(aps_row.group(2))}
+
+    devices: dict[str, dict] = {}
+    for dev_match in re.finditer(r"(/dev/(?:hd\w+|qvmdisk\w+|nvme\w+|ser\d+|vdevpeers/[\w.-]+))", text):
+        path = dev_match.group(1)
+        if path.startswith("/dev/ser"):
+            dev_type = "serial"
+        elif path.startswith("/dev/vdevpeers/"):
+            dev_type = "peer"
+        else:
+            dev_type = "block"
+        devices.setdefault(path, {"type": dev_type, "source": "qnx-dump"})
+
     return Host(
         name=host_name,
         pcpus=pcpus,
@@ -153,9 +191,11 @@ def parse_qnx_dump(
         reserve_bytes=reserve_bytes,
         arch=arch,
         clusters=clusters,
-        devices={},
+        devices=devices,
         asinfo=asinfo,
         criticality={},
+        aps_partitions=aps_partitions,
+        aps_window_us=aps_window_us,
         synthetic=False,
     )
 
@@ -178,6 +218,9 @@ def write_host_manifest(path: Path, host: Host | None = None) -> Host:
         "asinfo": host.asinfo,
         "criticality": host.criticality,
     }
+    if host.aps_partitions:
+        payload["aps_partitions"] = host.aps_partitions
+        payload["aps_window_us"] = host.aps_window_us
     path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     return host
 
@@ -217,6 +260,21 @@ def load_host(path: Path | None) -> Host:
         raise ValueError(f"{path}: host.criticality must be an object")
     criticality = {str(key): str(value) for key, value in criticality_raw.items()}
 
+    aps_raw = data.get("aps_partitions", {})
+    if not isinstance(aps_raw, dict):
+        raise ValueError(f"{path}: host.aps_partitions must be an object")
+    aps_partitions: dict[str, dict] = {}
+    for key, value in aps_raw.items():
+        if isinstance(value, (int, float)):
+            aps_partitions[str(key)] = {"budget_percent": float(value)}
+        elif isinstance(value, dict):
+            aps_partitions[str(key)] = dict(value)
+        else:
+            raise ValueError(f"{path}: host.aps_partitions[{key!r}] must be a number or object")
+    aps_window_us = int(data.get("aps_window_us", 1000))
+    if aps_window_us <= 0:
+        raise ValueError(f"{path}: host.aps_window_us must be positive")
+
     return Host(
         name=str(data.get("host", path.stem)),
         pcpus=pcpus,
@@ -227,5 +285,7 @@ def load_host(path: Path | None) -> Host:
         devices=devices,
         asinfo=asinfo,
         criticality=criticality,
+        aps_partitions=aps_partitions,
+        aps_window_us=aps_window_us,
         synthetic=False,
     )

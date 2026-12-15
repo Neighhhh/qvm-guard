@@ -231,6 +231,32 @@ SARIF contains QVM003, QVM004, QVM009 (twice), QVM028, and QVM030. To upload it 
 
 </details>
 
+### Try It Yourself #3 — QNX APS 70/30 protection & ARM64 board scaffold
+
+What if your ECU doesn't have spare cores to isolate every guest? QNX **Adaptive Partitioning (APS)** guarantees minimum sliding-window CPU budgets while allowing free-time borrowing when the core is idle.
+
+**Task:** inspect `QVM030`, assign APS partitions with `--strategy aps` (leaving IVI at priority 12/11 above safety's 10!), configure a 70%/30% APS budget in `host.json`, verify safety misses drop to **0**, and scaffold a fresh ARM64 cockpit project with `qvm-guard init`.
+
+<details>
+<summary><b>Solution</b></summary>
+
+```bash
+qvm-guard explain QVM030
+qvm-guard fix examples/mixed-criticality --strategy aps --out aps-demo
+# Add "aps_partitions": {"safety_aps": {"budget_percent": 70}, "ivi_aps": {"budget_percent": 30}}
+# and "aps_window_us": 1000 into aps-demo/host.json, copy workloads.json, then:
+qvm-guard simulate aps-demo
+
+# Start a clean ARM64 automotive project from scratch (GIC + PL011 + APS + CI):
+qvm-guard init my-arm64-cockpit --board automotive-arm64
+qvm-guard lint my-arm64-cockpit --root my-arm64-cockpit
+qvm-guard simulate my-arm64-cockpit
+```
+
+Expected: under 70/30 APS protection, `ivi_aps` hits its 300 µs window cap, `safety_aps` preempts it and finishes at 500 µs (**0 safety misses**), and `ivi_aps` borrows free cycles 500..900 µs (**0 total misses**). The scaffolded ARM64 project exits `0` on both `lint` and `simulate`.
+
+</details>
+
 ### 8. Optional: validate with qvm on QNX
 
 On a QNX Hypervisor host:

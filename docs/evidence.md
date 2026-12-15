@@ -171,7 +171,7 @@ This is the system-level gap QVM Guard fills. The optional `qnx/validate-with-qv
 
 ## Verification
 
-- 100 unit tests, including a 1-to-1 failing/passing fixture matrix for all 31 rules, CLI auto-discovery/`explain`, and affinity/migration scenarios.
+- 108 unit tests, including a 1-to-1 failing/passing fixture matrix for all 31 rules, APS/Sporadic/WCRT engine tests, all 4 `init` board scaffolds, local `studio` API, CLI auto-discovery/`explain`, and affinity/migration scenarios.
 - QNX's documented VM configuration example is parsed with zero critical/error/warning findings.
 - Fuzzing: 1,000,000 parser inputs and 10,000 model inputs, 0 crashes (fixed seed).
 - SARIF 2.1.0 output for GitHub Code Scanning.

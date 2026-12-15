@@ -108,6 +108,22 @@ tr:last-child td { border-bottom:none; }
 tr.miss td { background:rgba(248,81,73,.08); }
 .crit-tag { display:inline-block; margin-left:6px; padding:0 5px; border-radius:4px; font-size:10px;
   font-weight:600; color:var(--safety); background:rgba(210,153,34,.14); border:1px solid rgba(210,153,34,.35); }
+.slack-bad { color:var(--critical); font-weight:700; }
+.slack-ok { color:var(--ok); font-weight:600; }
+.aps-bar { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-top:9px; padding-top:9px;
+  border-top:1px solid var(--border); font-size:11.5px; color:var(--muted); }
+.aps-bar input[type=range] { width:110px; padding:0; accent-color:var(--info); }
+.rule-btn { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; color:var(--info); margin:0 5px;
+  background:rgba(88,166,255,.1); border:1px solid rgba(88,166,255,.3); border-radius:5px;
+  padding:0 6px; font-size:11.5px; cursor:pointer; }
+.rule-btn:hover { background:rgba(88,166,255,.2); }
+.rule-exp { margin-top:6px; padding:8px 10px; border-radius:7px; background:#0b0f14;
+  border:1px solid var(--border); font-size:11.5px; color:var(--text); display:none; }
+.rule-exp.open { display:block; }
+.mem-maps { display:flex; flex-direction:column; gap:8px; }
+.mem-map-card { background:var(--panel); border:1px solid var(--border); border-radius:9px; padding:9px 11px; overflow-x:auto; }
+.mem-map-head { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:5px; font-size:12px; }
+.mem-map-svg { display:block; width:100%; height:60px; min-width:540px; }
 .drawer { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:12px 14px; margin:0 0 18px; }
 .drawer.hidden { display:none; }
 .drawer-head { display:flex; justify-content:space-between; gap:12px; align-items:flex-start; margin-bottom:9px; }
@@ -151,6 +167,8 @@ footer { margin-top:32px; color:var(--muted); font-size:12px; border-top:1px sol
       <label class="small muted" for="editor-file">File</label>
       <select id="editor-file"></select>
       <button id="new-file">+ New file</button>
+      <button id="upload-btn">Upload .qvmconf</button>
+      <input id="upload-input" type="file" multiple accept=".qvmconf,.conf,.txt" style="display:none">
       <button id="apply-editor">Apply &amp; lint</button>
       <span id="editor-status" class="muted small">Edits lint live.</span>
     </div>
@@ -185,10 +203,13 @@ footer { margin-top:32px; color:var(--muted); font-size:12px; border-top:1px sol
       <h2>Per-vCPU result</h2>
       <div class="table-wrap">
         <table class="tasks">
-          <thead><tr><th>VM / vCPU</th><th>pCPU</th><th>Prio</th><th>Partition</th><th>Exec</th><th>On time</th><th>Late</th><th>Unfinished</th><th>Misses</th><th>Max resp</th></tr></thead>
+          <thead><tr><th>VM / vCPU</th><th>pCPU</th><th>Prio</th><th>Partition</th><th>Exec</th><th>On time</th><th>Late</th><th>Misses</th><th>Max resp</th><th>Slack</th></tr></thead>
           <tbody id="tasks"></tbody>
         </table>
       </div>
+
+      <h2>Guest-physical address maps</h2>
+      <div id="mem-maps" class="mem-maps"></div>
     </div>
 
     <div>
@@ -196,9 +217,15 @@ footer { margin-top:32px; color:var(--muted); font-size:12px; border-top:1px sol
         <div class="toolbar" style="margin-bottom:8px">
           <button data-preset="broken">Broken</button>
           <button data-preset="priority">Re-prioritise</button>
+          <button data-preset="aps">APS 70/30</button>
           <button data-preset="isolate">Isolate</button>
         </div>
         <div id="preset-help" class="preset-help">Presets are generated from the current scenario. The controls below are live.</div>
+        <div class="aps-bar">
+          <span>APS budget (<span class="mono">safety_aps</span>):</span>
+          <input id="aps-slider" type="range" min="20" max="90" step="5" value="70" aria-label="Safety APS budget percent">
+          <strong id="aps-pct" class="mono">70% / 30%</strong>
+        </div>
       </div>
 
       <h2>vCPU controls</h2>
@@ -1392,7 +1419,7 @@ vdev virtio-blk
     return !String(policy).trim().toLowerCase().startsWith("f");
   }
 
-  function simulate(workloads, pcpus, horizon) {
+  function simulate(workloads, pcpus, horizon, apsBudgets = null, apsWindowUs = 1000) {
     const jobs = [];
     let jobId = 0;
     for (const w of workloads) {
@@ -1404,6 +1431,27 @@ vdev virtio-blk
         });
       }
     }
+    const apsActive = Boolean(apsBudgets && Object.keys(apsBudgets).length && workloads.some((w) => w.partition && apsBudgets[w.partition]));
+    const apsHist = new Map();
+    const apsInBudget = (pcpu, part, now) => {
+      if (!apsActive || !part || !apsBudgets[part]) return true;
+      const key = `${pcpu}:${part}`;
+      const arr = apsHist.get(key);
+      if (!arr) return true;
+      const cutoff = now - apsWindowUs;
+      while (arr.length && arr[0] <= cutoff) arr.shift();
+      return arr.length < apsBudgets[part];
+    };
+    const apsRecord = (pcpu, part, now) => {
+      if (!apsActive || !part || !apsBudgets[part]) return;
+      const key = `${pcpu}:${part}`;
+      let arr = apsHist.get(key);
+      if (!arr) { arr = []; apsHist.set(key, arr); }
+      const cutoff = now - apsWindowUs;
+      while (arr.length && arr[0] <= cutoff) arr.shift();
+      arr.push(now);
+    };
+
     const segments = Array.from({ length: pcpus }, () => []);
     for (let t = 0; t < horizon; t++) {
       for (const j of jobs) {
@@ -1411,12 +1459,17 @@ vdev virtio-blk
       }
       for (const j of jobs) if (_isRr(j.w.policy) && j.rrUsed >= RR_QUANTUM_US) j.rrUsed = 0;
       const ready = jobs.filter((j) => j.release <= t && j.remaining > 0 && j.completed === null);
-      ready.sort((a, b) => (b.w.prio - a.w.prio) || (a.release - b.release) || (a.id - b.id));
+      const apsTier = (j) => {
+        if (!apsActive || !j.w.partition || !apsBudgets[j.w.partition]) return 0;
+        return j.w.affinity.some((p) => apsInBudget(p, j.w.partition, t)) ? 0 : 1;
+      };
+      ready.sort((a, b) => (apsTier(a) - apsTier(b)) || (b.w.prio - a.w.prio) || (a.release - b.release) || (a.id - b.id));
       const ordered = [];
       let index = 0;
       while (index < ready.length) {
+        const tier = apsTier(ready[index]);
         const priority = ready[index].w.prio;
-        const group = ready.filter((job) => job.w.prio === priority);
+        const group = ready.filter((job) => apsTier(job) === tier && job.w.prio === priority);
         if (group.some((job) => _isRr(job.w.policy))) {
           group.sort((a, b) => {
             const aKeep = (_isRr(a.w.policy) && a.rrUsed > 0) ? 0 : 1;
@@ -1438,9 +1491,13 @@ vdev virtio-blk
         if (busy.has(j.w.id)) continue;
         const allowed = j.w.affinity.filter((p) => free.has(p));
         if (!allowed.length) continue;
-        const pcpu = (j.lastPcpu !== null && allowed.includes(j.lastPcpu)) ? j.lastPcpu : Math.min(...allowed);
+        const candidates = (apsActive && j.w.partition && apsBudgets[j.w.partition])
+          ? (allowed.filter((p) => apsInBudget(p, j.w.partition, t)).length ? allowed.filter((p) => apsInBudget(p, j.w.partition, t)) : allowed)
+          : allowed;
+        const pcpu = (j.lastPcpu !== null && candidates.includes(j.lastPcpu)) ? j.lastPcpu : Math.min(...candidates);
         free.delete(pcpu);
         busy.add(j.w.id);
+        apsRecord(pcpu, j.w.partition, t);
         j.lastPcpu = pcpu;
         j.lastRun = t;
         if (_isRr(j.w.policy)) j.rrUsed++;
@@ -1453,6 +1510,12 @@ vdev virtio-blk
         else segs.push({ start: t, end: t + 1, vm: j.w.vm, vcpu: j.w.vcpu });
       }
     }
+    const deadlineEvents = jobs
+      .filter((j) => j.deadline <= horizon)
+      .map((j) => ({
+        pcpu: j.lastPcpu !== null ? j.lastPcpu : (j.w.affinity[0] ?? 0),
+        timeUs: j.deadline, vm: j.w.vm, vcpu: j.w.vcpu, missed: j.missed,
+      }));
     const tasks = workloads.map((w) => {
       const list = jobs.filter((j) => j.w.id === w.id);
       const onTime = list.filter((j) => j.completed !== null && j.completed <= j.deadline).length;
@@ -1466,12 +1529,13 @@ vdev virtio-blk
       }
       const pcpu = w.affinity.length === 1 ? w.affinity[0] : null;
       return {
-        ...w, jobs: list.length, onTime, late, unfinished, missed, maxResponse, pcpu,
+        ...w, jobs: list.length, onTime, late, unfinished, missed, maxResponse,
+        slack: w.deadline - maxResponse, pcpu,
         runtimeUs: list.reduce((sum, j) => sum + j.runtimeUs, 0),
       };
     });
     return {
-      segments, tasks,
+      segments, tasks, deadlineEvents, apsActive,
       totalMissed: tasks.reduce((sum, t) => sum + t.missed, 0),
       safetyMissed: tasks.filter((t) => t.criticality === "safety").reduce((sum, t) => sum + t.missed, 0),
     };
@@ -1584,11 +1648,31 @@ vdev virtio-blk
     };
   }
 
+  const RULE_HINTS = {
+    QVM004: ["Every guest vCPU is a host thread in the QNX microkernel scheduler. Sharing a pCPU with a higher-priority best-effort vCPU causes preemption starvation even below 100% load.", "https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/perform/vcpu.html"],
+    QVM008: ["Guest-physical addresses are private per VM, but total guest RAM across all VMs must fit inside host RAM minus reserve_bytes.", "https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/vm/ram.html"],
+    QVM009: ["Hardware pass-through (pass loc / pass intr) grants exclusive host physical ownership. Two guests claiming the same host range or IRQ vector break isolation and pass per-VM qvm dryrun silently.", "https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/vm/pass.html"],
+    QVM028: ["vdev virtio-blk hostdev is an emulated backing file, not pass-through. Concurrent writable mounts across VMs risk corruption unless every guest uses read-only <path.", "https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/virt/vdevs.html"],
+    QVM029: ["A vdev MMIO window or pass-through guest mapping overlaps guest RAM/ROM, or x86_64 guest RAM covers the LAPIC at 0xfee00000.", "https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/vm/ram.html"],
+    QVM030: ["QNX Adaptive Partitioning (APS) guarantees minimum CPU budgets on shared cores. Assign distinct partition names (for example safety_aps and ivi_aps) or isolate cores.", "https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/vm/cpu.html"],
+    QVM031: ["Validates guest-to-guest virtio-net peer symmetry, point-to-point vdevpeer exclusivity, cross-criticality peering, and vdev shmem allow/deny policies.", "https://www.qnx.com/developers/docs/8.0/com.qnx.doc.hypervisor.user/topic/vdev_ref/vdev_shmem.html"],
+  };
+
+  let safetyApsPct = 70;
+
+  function apsBudgetMap() {
+    const iviPct = Math.max(5, 100 - safetyApsPct);
+    return {
+      safety_aps: Math.round(1000 * safetyApsPct / 100),
+      ivi_aps: Math.round(1000 * iviPct / 100),
+    };
+  }
+
   function refresh() {
     model = buildModel(files, scenario.host);
     lint = lintModel(model);
     workloads = model.vms.flatMap((vm) => vm.vcpus.map((vcpu) => workloadFor(vm, vcpu)));
-    simResult = simulate(workloads, model.host.pcpus, scenario.horizon);
+    simResult = simulate(workloads, model.host.pcpus, scenario.horizon, apsBudgetMap(), 1000);
     render();
   }
 
@@ -1613,12 +1697,16 @@ vdev virtio-blk
       callout.innerHTML = `<b>${missed} deadline miss${missed === 1 ? "" : "es"}</b> · <b>${safety} safety-critical</b>. ${safety ? "The safety vCPU is late." : "No safety-critical misses."}`;
     } else {
       callout.className = "callout good";
-      callout.innerHTML = "<b>No deadline misses.</b> This placement is schedulable in the model.";
+      const apsNote = simResult.apsActive
+        ? ` <b>QNX APS active</b> (${safetyApsPct}% safety / ${100 - safetyApsPct}% IVI sliding window + work-conserving free-time borrowing).`
+        : "";
+      callout.innerHTML = `<b>No deadline misses.</b> This placement is schedulable in the model.${apsNote}`;
     }
 
     renderFindings();
     renderGantt();
     renderTasks();
+    renderMemoryMaps();
     renderControls();
     renderDiff();
     renderLegend();
@@ -1642,26 +1730,40 @@ vdev virtio-blk
       host.innerHTML = `<div class="finding clean"><b>No active lint findings.</b>${lint.suppressed.length ? ` ${lint.suppressed.length} finding(s) suppressed with inline comments.` : ""}</div>`;
       return;
     }
-    const rows = lint.findings.map((f) => {
+    const rows = lint.findings.map((f, idx) => {
       const location = f.file ? `${f.file}${f.line ? ":" + f.line : ""}` : "";
       const fix = f.fix ? `<div class="fix">Fix: ${escapeHtml(f.fix)}</div>` : "";
+      const hint = RULE_HINTS[f.ruleId];
+      const exp = hint
+        ? `<div class="rule-exp" id="rexp-${idx}">${escapeHtml(hint[0])} <a href="${hint[1]}" target="_blank" rel="noopener">QNX 8.0 Docs ↗</a> · CLI: <span class="mono">qvm-guard explain ${escapeHtml(f.ruleId)}</span></div>`
+        : `<div class="rule-exp" id="rexp-${idx}">Run <span class="mono">qvm-guard explain ${escapeHtml(f.ruleId)}</span> in the CLI for full QNX 8.0 context and bad/good examples.</div>`;
       return `<div class="finding" data-rule="${escapeHtml(f.ruleId)}" data-severity="${escapeHtml(f.severity)}">
         <span class="badge ${escapeHtml(f.severity)}">${escapeHtml(SEVERITY_LABEL[f.severity] || f.severity)}</span>
-        <span class="rule">${escapeHtml(f.ruleId)}</span>${escapeHtml(f.message)}
-        ${location ? `<span class="loc">${escapeHtml(location)}</span>` : ""}${fix}
+        <button class="rule-btn" data-rexp="rexp-${idx}" title="Click for QNX 8.0 context">${escapeHtml(f.ruleId)} ▾</button>${escapeHtml(f.message)}
+        ${location ? `<span class="loc">${escapeHtml(location)}</span>` : ""}${fix}${exp}
       </div>`;
     });
     if (lint.suppressed.length) {
       rows.push(`<div class="finding muted small">${lint.suppressed.length} suppressed finding(s) not shown above: ${lint.suppressed.map((f) => escapeHtml(f.ruleId) + " — " + escapeHtml(f.suppressionReason)).join("; ")}</div>`);
     }
     host.innerHTML = rows.join("");
+    host.querySelectorAll("[data-rexp]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const el = document.getElementById(btn.dataset.rexp);
+        if (el) el.classList.toggle("open");
+      });
+    });
   }
 
   function renderLegend() {
     const names = [...new Set(model.vms.map((vm) => vm.name))];
-    document.getElementById("legend").innerHTML = names.map((name) =>
+    const items = names.map((name) =>
       `<span><i class="dot" style="background:${colorForVm(name)}"></i>${escapeHtml(name)}</span>`
-    ).join("");
+    );
+    if ((simResult.deadlineEvents || []).some((e) => e.missed)) {
+      items.push(`<span><i class="dot" style="background:var(--critical)"></i>missed deadline cutoff</span>`);
+    }
+    document.getElementById("legend").innerHTML = items.join("");
   }
 
   function renderGantt() {
@@ -1675,7 +1777,13 @@ vdev virtio-blk
         const width = Math.max(0.35, ((s.end - s.start) / scenario.horizon) * 1000);
         return `<rect x="${x.toFixed(2)}" y="3" width="${width.toFixed(2)}" height="18" rx="2" fill="${colorForVm(s.vm)}"><title>${escapeHtml(s.vm)}/vCPU${s.vcpu} ${s.start}-${s.end} us</title></rect>`;
       }).join("");
-      rows.push(`<div class="gantt-row"><div class="gantt-label">pCPU ${p} <span style="color:${miss ? "var(--critical)" : "var(--muted)"}">${miss ? "miss" : util.toFixed(0) + "%"}</span></div><div class="gantt-track"><svg viewBox="0 0 1000 24" preserveAspectRatio="none">${rects}</svg></div></div>`);
+      const markers = (simResult.deadlineEvents || [])
+        .filter((ev) => ev.pcpu === p && ev.missed && ev.timeUs <= scenario.horizon)
+        .map((ev) => {
+          const dx = (ev.timeUs / scenario.horizon) * 1000;
+          return `<line x1="${dx.toFixed(2)}" y1="0" x2="${dx.toFixed(2)}" y2="24" stroke="#f85149" stroke-width="1.3" stroke-dasharray="2,1.6"><title>MISSED DEADLINE: ${escapeHtml(ev.vm)}/vCPU${ev.vcpu} at ${ev.timeUs} us</title></line><polygon points="${(dx - 2.4).toFixed(2)},0 ${(dx + 2.4).toFixed(2)},0 ${dx.toFixed(2)},3.8" fill="#f85149"/>`;
+        }).join("");
+      rows.push(`<div class="gantt-row"><div class="gantt-label">pCPU ${p} <span style="color:${miss ? "var(--critical)" : "var(--muted)"}">${miss ? "miss" : util.toFixed(0) + "%"}</span></div><div class="gantt-track"><svg viewBox="0 0 1000 24" preserveAspectRatio="none">${rects}${markers}</svg></div></div>`);
     }
     document.getElementById("gantt").innerHTML = rows.join("");
   }
@@ -1684,9 +1792,61 @@ vdev virtio-blk
     const body = simResult.tasks.map((t) => {
       const pcpu = t.pcpu === null ? "affinity " + t.affinity.join(",") : "pCPU " + t.pcpu;
       const tag = t.criticality === "safety" ? `<span class="crit-tag">safety</span>` : "";
-      return `<tr class="${t.missed ? "miss" : ""}"><td>${escapeHtml(t.vm)}/vCPU${t.vcpu}${tag}</td><td>${escapeHtml(pcpu)}</td><td>${t.prio}</td><td>${escapeHtml(t.partition || "—")}</td><td>${t.exec} us</td><td>${t.onTime}</td><td>${t.late}</td><td>${t.unfinished}</td><td>${t.missed}</td><td>${t.maxResponse} us</td></tr>`;
+      const slackCls = t.slack < 0 ? "slack-bad" : "slack-ok";
+      const slackTxt = (t.slack >= 0 ? "+" : "") + t.slack + " us";
+      return `<tr class="${t.missed ? "miss" : ""}"><td>${escapeHtml(t.vm)}/vCPU${t.vcpu}${tag}</td><td>${escapeHtml(pcpu)}</td><td>${t.prio}</td><td>${escapeHtml(t.partition || "—")}</td><td>${t.exec} us</td><td>${t.onTime}</td><td>${t.late}</td><td>${t.missed}</td><td>${t.maxResponse} us</td><td class="${slackCls}">${slackTxt}</td></tr>`;
     }).join("");
     document.getElementById("tasks").innerHTML = body || `<tr><td colspan="10" class="muted">No vCPUs configured.</td></tr>`;
+  }
+
+  function renderMemoryMaps() {
+    const hostEl = document.getElementById("mem-maps");
+    if (!hostEl) return;
+    const cards = [];
+    for (const vm of model.vms) {
+      const items = [];
+      for (const m of vm.memory) {
+        const start = m.resolvedStart ?? m.start ?? 0;
+        const end = start + m.length;
+        const color = m.kind === "ram" ? "#2f81f7" : (m.kind === "rom" ? "#a371f7" : "#6e7681");
+        items.push({ start, end, kind: m.kind, label: `${m.kind.toUpperCase()} ${formatBytes(m.length)}`, color });
+      }
+      for (const v of vm.vdevs) {
+        if (v.loc) items.push({ start: v.loc[0], end: v.loc[0] + (v.loc[1] || 0x1000), kind: "vdev", label: `vdev:${v.name || v.type}`, color: "#d29922" });
+      }
+      for (const p of (vm.passes || [])) {
+        for (const l of p.locations || []) {
+          if (l.kind === "mem" && l.guestStart !== null && l.length) {
+            items.push({ start: l.guestStart, end: l.guestStart + l.length, kind: "pass", label: `pass:0x${l.guestStart.toString(16)}`, color: "#39c5cf" });
+          }
+        }
+      }
+      if (model.host.arch === "x86_64") {
+        items.push({ start: 0xfee00000, end: 0xfee01000, kind: "lapic", label: "x86 LAPIC", color: "#8b949e" });
+      }
+      if (!items.length) continue;
+      items.sort((a, b) => (a.start - b.start) || (a.end - b.end));
+      const bad = items.map(() => false);
+      for (let i = 0; i < items.length; i++) for (let j = i + 1; j < items.length; j++) {
+        if (items[i].kind === "lapic" && items[j].kind === "lapic") continue;
+        if (items[i].start < items[j].end && items[j].start < items[i].end) {
+          if (items[i].kind === "lapic" && items[j].kind !== "ram" && items[j].kind !== "rom") continue;
+          if (items[j].kind === "lapic" && items[i].kind !== "ram" && items[i].kind !== "rom") continue;
+          bad[i] = true; bad[j] = true;
+        }
+      }
+      const n = items.length, gap = 8, totalW = 860, boxW = Math.max(88, (totalW - gap * (n - 1)) / n);
+      const svgW = Math.max(totalW, Math.ceil(n * boxW + gap * (n - 1)));
+      const rects = items.map((it, idx) => {
+        const x = idx * (boxW + gap), stroke = bad[idx] ? "#f85149" : it.color;
+        const fill = bad[idx] ? "rgba(248,81,73,0.18)" : "rgba(255,255,255,0.03)";
+        const lbl = it.label.length > 16 ? it.label.slice(0, 14) + "…" : it.label;
+        return `<g><rect x="${x.toFixed(1)}" y="12" width="${boxW.toFixed(1)}" height="38" rx="6" fill="${fill}" stroke="${stroke}" stroke-width="${bad[idx] ? 2 : 1.3}"/><rect x="${x.toFixed(1)}" y="12" width="${boxW.toFixed(1)}" height="4" rx="2" fill="${stroke}"/><text x="${(x + 7).toFixed(1)}" y="30" fill="#e6edf3" font-size="10.5" font-weight="650">${escapeHtml(lbl)}</text><text x="${(x + 7).toFixed(1)}" y="44" fill="${bad[idx] ? "#ff7b72" : "#8b949e"}" font-size="9.5" font-family="ui-monospace,monospace">0x${it.start.toString(16)}</text><title>${escapeHtml(it.label)}: 0x${it.start.toString(16)}..0x${(it.end - 1).toString(16)}</title></g>`;
+      }).join("");
+      const hasOverlap = bad.some(Boolean);
+      cards.push(`<div class="mem-map-card"><div class="mem-map-head"><span><i class="dot" style="background:${colorForVm(vm.name)}"></i> <b>${escapeHtml(vm.name)}</b></span><span class="badge ${hasOverlap ? "critical" : "ok"}">${hasOverlap ? "overlap" : "disjoint"}</span></div><svg class="mem-map-svg" viewBox="0 0 ${svgW} 58">${rects}</svg></div>`);
+    }
+    hostEl.innerHTML = cards.join("") || '<div class="muted small">No guest memory regions.</div>';
   }
 
   function affinityOptionsFor(vcpu, host) {
@@ -1915,8 +2075,31 @@ vdev virtio-blk
 
   function applyPreset(kind) {
     activePreset = kind;
-    if (kind === "broken" || !["priority", "isolate"].includes(kind)) {
+    if (kind === "broken" || !["priority", "aps", "isolate"].includes(kind)) {
       files = cloneFiles(baselineFiles);
+      refresh();
+      return;
+    }
+    if (kind === "aps") {
+      if (scenarioKey === "mixed") {
+        applyVcpuEdits([
+          { vm: "safety-vm", vcpu: 0, partition: "safety_aps" },
+          { vm: "safety-vm", vcpu: 1, partition: "safety_aps" },
+          { vm: "infotainment-vm", vcpu: 0, partition: "ivi_aps" },
+          { vm: "infotainment-vm", vcpu: 1, partition: "ivi_aps" },
+        ]);
+      } else if (scenarioKey === "affinity") {
+        applyVcpuEdits([
+          { vm: "safety-vm", vcpu: 0, partition: "safety_aps" },
+          { vm: "infotainment-vm", vcpu: 0, partition: "ivi_aps" },
+          { vm: "infotainment-vm", vcpu: 1, partition: "ivi_aps" },
+        ]);
+      } else if (scenarioKey === "dryrun") {
+        applyVcpuEdits([
+          { vm: "safety-vm", vcpu: 0, partition: "safety_aps" },
+          { vm: "infotainment-vm", vcpu: 0, partition: "ivi_aps" },
+        ]);
+      }
       refresh();
       return;
     }
@@ -2025,7 +2208,7 @@ vdev virtio-blk
     }
     refresh();
     if (openDrawer) openEditor();
-    if (activePreset === "priority" || activePreset === "isolate") applyPreset(activePreset);
+    if (activePreset === "priority" || activePreset === "aps" || activePreset === "isolate") applyPreset(activePreset);
   }
 
   // ---------------------------------------------------------------------------
@@ -2036,6 +2219,28 @@ vdev virtio-blk
   });
   document.querySelectorAll("[data-preset]").forEach((button) => {
     button.addEventListener("click", () => applyPreset(button.dataset.preset));
+  });
+  document.getElementById("aps-slider").addEventListener("input", (event) => {
+    safetyApsPct = Number(event.target.value) || 70;
+    document.getElementById("aps-pct").textContent = `${safetyApsPct}% / ${100 - safetyApsPct}%`;
+    refresh();
+  });
+  document.getElementById("upload-btn").addEventListener("click", () => {
+    document.getElementById("upload-input").click();
+  });
+  document.getElementById("upload-input").addEventListener("change", async (event) => {
+    const picked = Array.from(event.target.files || []);
+    if (!picked.length) return;
+    for (const f of picked) {
+      const text = await f.text();
+      files[f.name] = text;
+      editorFile = f.name;
+    }
+    activePreset = null;
+    refresh();
+    renderFileSelect();
+    setEditorStatus(`Loaded ${picked.length} local file(s) offline`, true);
+    event.target.value = "";
   });
   document.getElementById("reset-scenario").addEventListener("click", () => loadScenario(scenarioKey, "broken"));
   document.getElementById("toggle-editor").addEventListener("click", () => {
@@ -2131,7 +2336,7 @@ vdev virtio-blk
   const initialScenario = params.get("scenario") === "contrast" ? "dryrun" : params.get("scenario");
   const initialPreset = params.get("preset");
   loadScenario(SCENARIOS[initialScenario] ? initialScenario : "mixed",
-    ["broken", "priority", "isolate"].includes(initialPreset) ? initialPreset : "broken",
+    ["broken", "priority", "aps", "isolate"].includes(initialPreset) ? initialPreset : "broken",
     params.get("edit") === "1");
 })();
 </script>

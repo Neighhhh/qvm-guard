@@ -6,9 +6,9 @@
 
 In a mixed-criticality QNX Hypervisor 8.0 automotive cockpit, separate teams own separate `.qvmconf` files — Safety, Cluster, and Android IVI. Every individual VM can pass `qvm dryrun` with exit code `0` on real QNX Hypervisor 8.0 and still miss **10/10 safety deadlines at 90% CPU utilization**, overcommit host RAM, or collide on physical pass-through hardware when deployed together on one SoC.
 
-**QVM Guard** validates the *entire* hypervisor system on the host in milliseconds, simulates global multi-pCPU scheduling consequences, generates minimal comment-preserving diffs, and emits SARIF 2.1.0 for CI — with zero runtime dependencies.
+**QVM Guard** validates the *entire* hypervisor system on the host in milliseconds, simulates global multi-pCPU scheduling (including **QNX APS sliding-window budgets**, **QNX Sporadic Server**, and **analytical WCRT/slack**), renders interactive **SVG topology graphs & guest-physical address maps**, runs a local web workbench (`qvm-guard studio`), scaffolds clean board configs (`qvm-guard init`), generates minimal comment-preserving diffs, and emits SARIF 2.1.0 for CI — with **zero runtime dependencies**.
 
-**Try it live (zero install, runs offline in browser):** [Interactive Scheduling & Lint Sandbox](https://neighhhh.github.io/qvm-guard/) — drag priorities/affinity, watch live lint findings and the Gantt timeline recompute, explore the 3-VM `qvm dryrun` contrast, or paste/edit `.qvmconf` files and download a unified patch.
+**Try it live (zero install, runs offline in browser):** [Interactive Scheduling & Lint Sandbox](https://neighhhh.github.io/qvm-guard/) — drag priorities, affinity, or live **QNX APS 70/30** budgets, watch red deadline cutoffs and the Gantt chart recompute, inspect guest-physical memory maps, click any `QVMxxx` badge for QNX 8.0 context, or paste/upload your own `.qvmconf` files and download a unified patch.
 
 [![Interactive QVM Guard sandbox](docs/interactive.png)](https://neighhhh.github.io/qvm-guard/)
 
@@ -53,49 +53,67 @@ The demo runs on a three-VM automotive cockpit (`safety-vm`, `infotainment-vm`, 
 
 ![QVM Guard HTML report](docs/report.png)
 
-### Two Valid Fixes (and Auditable CI Sign-Off)
+### Three Valid Fixes (and Auditable CI Sign-Off)
 
-1. **Isolate (default `qvm-guard fix`):** Keeps `safety-vm` on pCPU 0/1, moves `infotainment-vm` to free pCPUs 2/3, reassigns the duplicate disk to `/dev/hd1t179`, and trims RAM in MiB-aligned steps (`examples/mixed-criticality-fixed/`). Result: **0 findings, 0 misses**.
-2. **Re-prioritise:** Places safety above infotainment on pCPU 0. Deadlines drop to **0 misses**, while `QVM004` stays a warning (sharing still adds interference) and `QVM030` prompts for distinct APS partitions. If sharing is part of your safety case, document it inline so CI stays green while remaining fully auditable:
+1. **Isolate (`qvm-guard fix`, default `--strategy isolate`):** Keeps `safety-vm` on pCPU 0/1, moves `infotainment-vm` to free pCPUs 2/3, reassigns the duplicate disk to `/dev/hd1t179`, trims RAM in MiB-aligned steps, and also repairs ordering (`QVM001`/`QVM002`) and x86 RAM/APIC splits (`QVM029`). Result: **0 findings, 0 misses (+300 µs safety slack)**.
+2. **QNX APS Budget Partitioning (`--strategy aps`):** Keeps shared cores when hardware is core-constrained, assigns `partition safety_aps` / `partition ivi_aps`, and enforces QNX sliding-window APS budgets (`70% / 30%`) + work-conserving free-time borrowing — capping infotainment at `300 µs` so safety meets its `500 µs` deadline **even when infotainment has higher priority (`12/11 > 10`)**, then letting infotainment borrow `500..900 µs` (**0 total misses**).
+3. **Re-prioritise (`--strategy reprioritize`):** Raises safety strictly above infotainment on pCPU 0 and assigns distinct APS partitions. Deadlines drop to **0 misses**, leaving only the `QVM004` sharing advisory. If sharing is part of your safety case, document it inline so CI stays green while remaining fully auditable:
 
 ```text
 # qvm-guard: ignore QVM004 -- safety-case-SC-142
 cpu cluster _cpu-0 sched 20 partition safety_aps
 ```
 
-`qvm-guard fix` is deliberately conservative: it preserves comments/formatting via line-level diffs, never moves a `safety` VM when free cores exist, and **refuses to auto-fix `QVM009` pass-through collisions** because physical hardware ownership is a system architecture decision.
+`qvm-guard fix` supports `--dry-run` (unified diff preview without touching disk), preserves comments/formatting via line-level edits, never moves a `safety` VM when free cores exist, and **deliberately refuses to auto-fix `QVM009` pass-through collisions** because physical hardware ownership is an architectural decision.
 
 ---
 
 ## Real-World Developer Workflow
 
-`qvm-guard` auto-discovers `host.json` and `workloads.json` in a config directory (override anytime with `--host`, `--workloads`, or `--no-auto`) and prints source-excerpt diagnostics with line numbers and carets:
+`qvm-guard` auto-discovers `host.json` and `workloads.json` in a config directory (override anytime with `--host`, `--workloads`, or `--no-auto`) and prints Rust/Ruff-style source-excerpt diagnostics with line numbers and carets:
 
 ```bash
-# 1. Capture a real QNX 8.0 target manifest from pidin info / syspage=cluster / syspage=asinfo
+# 1. Start clean: scaffold a 0-finding starter workspace for a real target board
+qvm-guard init my-cockpit --board automotive-arm64    # automotive-x86 | automotive-arm64 | rpi5 | qemu-x86
+
+# 2. Or capture a real QNX 8.0 target manifest from pidin info / syspage=cluster / syspage=asinfo / aps show
 qvm-guard host --from-qnx qnx/runtime/qnx-tier1-console.log --out host.json
 
-# 2. Lint with source snippets (auto-discovers host.json)
-qvm-guard lint examples/mixed-criticality
+# 3. Launch the local Studio web workbench backed by the real Python 31-rule engine
+qvm-guard studio examples/mixed-criticality
 
-# 3. Inspect any rule's QNX 8.0 context, bad/good examples, and docs link
+# 4. Lint with source snippets & live file watching while editing
+qvm-guard lint examples/mixed-criticality
+qvm-guard watch examples/mixed-criticality
+
+# 5. Inspect any rule's QNX 8.0 context, bad/good examples, and docs link
 qvm-guard explain QVM004
 qvm-guard explain --list
 
-# 4. Run global multi-pCPU scheduling what-if (auto-discovers host.json + workloads.json)
+# 6. Run global multi-pCPU scheduling what-if (APS, Sporadic, WCRT, Slack, optional --switch-overhead-us)
 qvm-guard simulate examples/mixed-criticality
 
-# 5. Generate self-contained HTML report (optionally paired with a qvm dryrun log)
+# 7. Generate self-contained HTML report (SVG topology graph, Gantt deadline cutoffs, guest memory maps)
 qvm-guard report examples/mixed-criticality --html report.html
 qvm-guard verify examples/dryrun-contrast-qnx \
   --qvm-dryrun-log qnx/runtime/qnx-hypervisor-dryrun-3-vms.log --html verify.html
 
-# 6. Gate PRs / vehicle variants in CI (findings, RAM, placement, and safety-miss deltas)
+# 8. Gate PRs / vehicle variants in CI (findings, RAM, placement, and safety-miss deltas)
 qvm-guard diff examples/mixed-criticality examples/mixed-criticality-fixed
 qvm-guard lint examples/mixed-criticality --format sarif > qvm-guard.sarif
 
-# 7. Generate minimal, comment-preserving repairs
+# 9. Preview or write minimal, comment-preserving repairs
+qvm-guard fix examples/mixed-criticality --strategy reprioritize --dry-run
 qvm-guard fix examples/mixed-criticality --out fixed/
+```
+
+Drop into any GitHub repository in 4 lines using the bundled composite [`action.yml`](action.yml):
+
+```yaml
+- uses: Neighhhh/qvm-guard@main
+  with:
+    paths: configs/
+    sarif-output: qvm-guard.sarif
 ```
 
 Exit codes: `0` clean/info, `1` warnings, `2` errors/critical (and `simulate` returns `2` on safety-critical deadline misses; `diff` returns `2` on newly introduced errors/criticals or safety-miss regressions).
@@ -165,7 +183,7 @@ Run `qvm-guard explain <RULE>` for detailed QNX context and examples for any rul
 
 - **Tier 1 — Real QNX 8.0 Target Boot:** Built a QNX 8.0 x86_64 target image with QNX SDP 8.0, booted under QEMU, and captured `uname`, `pidin info`, and `pidin ar` ([`qnx/runtime/qnx-tier1-console.log`](qnx/runtime/qnx-tier1-console.log) — also directly ingestible via `qvm-guard host --from-qnx`).
 - **Tier 2 — Real QNX Hypervisor 8.0 (`qvm-check` + 3-VM `qvm dryrun`):** Booted QNX Hypervisor 8.0 on a nested-KVM runner; `qvm-check` exited `0` (`virtualization:enabled`), QNX's built-in sample config passed `qvm dryrun`, and all three runtime-adapted VMs in [`examples/dryrun-contrast-qnx/`](examples/dryrun-contrast-qnx/) passed `qvm dryrun` (`Exiting: dryrun complete`, exit `0`): [`qnx-hypervisor-check.log`](qnx/runtime/qnx-hypervisor-check.log), [`qnx-hypervisor-dryrun-sample.log`](qnx/runtime/qnx-hypervisor-dryrun-sample.log), [`qnx-hypervisor-dryrun-3-vms.log`](qnx/runtime/qnx-hypervisor-dryrun-3-vms.log).
-- **Automated Verification:** **100 unit tests** (including a 1:1 failing/passing fixture matrix for all 31 rules) and fixed-seed fuzzing over **1,000,000 parser inputs + 10,000 model inputs with 0 crashes**. Full log in [`docs/verification.md`](docs/verification.md).
+- **Automated Verification:** **108 unit tests** (including a 1:1 failing/passing fixture matrix for all 31 rules, APS/Sporadic/WCRT engine tests, all 4 board scaffolds, local Studio API, and Colab notebook checks) and fixed-seed fuzzing over **1,000,000 parser inputs + 10,000 model inputs with 0 crashes**. Full log in [`docs/verification.md`](docs/verification.md).
 
 ```bash
 python3 -m unittest discover -s tests -v
@@ -177,7 +195,7 @@ make fuzz
 ## Scope & Validation Boundaries
 
 > QVM Guard is a deterministic, host-side pre-flight analyzer and placement-comparison simulator.
-> - **Scheduling model:** 1 µs tick-based global fixed-priority preemptive vCPU model with affinity and QNX round-robin defaults. It intentionally excludes hardware interrupts, host service threads, cache/bus contention, context-switch overhead, APS budget enforcement, and guest-internal schedulers — use it to catch placement flaws before boot, alongside on-target `tracelogger` / QNX System Profiler measurement.
+> - **Scheduling model:** 1 µs tick-based global fixed-priority preemptive vCPU model with affinity, QNX round-robin defaults, **QNX Sporadic Server** budget depletion/replenishment, **QNX APS** sliding-window budget protection + free-time borrowing, optional `--switch-overhead-us`, and exact analytical WCRT (RTA) for pinned single-core tasks. It intentionally excludes hardware interrupts, host service threads, cache/bus contention, and guest-internal schedulers — use it to catch placement flaws before boot, alongside on-target `tracelogger` / QNX System Profiler measurement.
 > - **Cross-VM QVM004 extension:** QNX documents the same-pCPU starvation hazard for vCPUs within one VM; extending that check across co-hosted VMs is QVM Guard's system-level design choice.
 > - **Examples & licensing:** Demo guest image placeholders exist to verify `load` paths; the runtime-tested `dryrun-contrast-qnx/` copies adapt guest memory and host paths for the QEMU QNX host while preserving the cross-VM collisions. No proprietary QNX binaries are redistributed in this repository or its releases.
 
@@ -187,7 +205,7 @@ make fuzz
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Neighhhh/qvm-guard/blob/main/codelab/QVM_Guard_Colab.ipynb)
 
-[`codelab/README.md`](codelab/README.md) teaches how QNX Hypervisor maps vCPUs to host threads, walks through the 90%-utilization deadline miss and both fixes, and includes two hands-on **"Try It Yourself"** challenges (`affinity-starvation` and `dryrun-contrast-qnx` + SARIF CI export). The [Colab notebook](codelab/QVM_Guard_Colab.ipynb) ships with pre-rendered outputs so you can inspect every result right on GitHub or run it live in one click.
+[`codelab/README.md`](codelab/README.md) teaches how QNX Hypervisor maps vCPUs to host threads, walks through the 90%-utilization deadline miss and all three fixes, and includes three hands-on **"Try It Yourself"** challenges (`affinity-starvation`, `dryrun-contrast-qnx` + SARIF CI export, and **QNX APS 70/30 protection + ARM64 board scaffolding**). The [Colab notebook](codelab/QVM_Guard_Colab.ipynb) ships with pre-rendered outputs so you can inspect every result right on GitHub or run it live in one click.
 
 - **Category:** Developer Tooling & Host Tools
 - **Bonus Track:** Best Codelab / Tutorial

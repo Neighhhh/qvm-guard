@@ -1,0 +1,75 @@
+name: "QVM Guard — QNX Hypervisor Validator"
+description: "Validate QNX Hypervisor 8.0 .qvmconf files, simulate multi-pCPU deadlines, and emit SARIF 2.1.0 in CI."
+branding:
+  icon: "shield"
+  color: "blue"
+
+inputs:
+  paths:
+    description: "Directory or space-separated .qvmconf paths to validate"
+    required: true
+  host:
+    description: "Optional host.json path (auto-discovered if omitted)"
+    required: false
+    default: ""
+  root:
+    description: "Optional image root directory for QVM013 load-path checks"
+    required: false
+    default: ""
+  workloads:
+    description: "Optional workloads.json path for deadline simulation"
+    required: false
+    default: ""
+  sarif-output:
+    description: "Path to write SARIF 2.1.0 output"
+    required: false
+    default: "qvm-guard.sarif"
+  html-output:
+    description: "Optional path to write a self-contained HTML report"
+    required: false
+    default: ""
+  ignore:
+    description: "Optional comma-separated rule IDs to suppress (for example QVM015)"
+    required: false
+    default: ""
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run QVM Guard
+      shell: bash
+      env:
+        QVM_ACTION_PATH: ${{ github.action_path }}
+        QVM_PATHS: ${{ inputs.paths }}
+        QVM_HOST: ${{ inputs.host }}
+        QVM_ROOT: ${{ inputs.root }}
+        QVM_WORKLOADS: ${{ inputs.workloads }}
+        QVM_SARIF: ${{ inputs.sarif-output }}
+        QVM_HTML: ${{ inputs.html-output }}
+        QVM_IGNORE: ${{ inputs.ignore }}
+      run: |
+        set -euo pipefail
+        export PYTHONPATH="${QVM_ACTION_PATH}/src${PYTHONPATH:+:$PYTHONPATH}"
+        ARGS=($QVM_PATHS)
+        EXTRA=()
+        [ -n "$QVM_HOST" ] && EXTRA+=(--host "$QVM_HOST")
+        [ -n "$QVM_ROOT" ] && EXTRA+=(--root "$QVM_ROOT")
+        [ -n "$QVM_IGNORE" ] && EXTRA+=(--ignore "$QVM_IGNORE")
+
+        set +e
+        python3 -m qvm_guard lint "${ARGS[@]}" "${EXTRA[@]}" --format sarif > "$QVM_SARIF"
+        LINT_CODE=$?
+        python3 -m qvm_guard lint "${ARGS[@]}" "${EXTRA[@]}"
+        set -e
+
+        if [ -n "$QVM_HTML" ]; then
+          HTML_EXTRA=("${EXTRA[@]}")
+          [ -n "$QVM_WORKLOADS" ] && HTML_EXTRA+=(--workloads "$QVM_WORKLOADS")
+          python3 -m qvm_guard report "${ARGS[@]}" "${HTML_EXTRA[@]}" --html "$QVM_HTML" || true
+        fi
+
+        if [ -n "$QVM_WORKLOADS" ]; then
+          python3 -m qvm_guard simulate "${ARGS[@]}" "${EXTRA[@]}" --workloads "$QVM_WORKLOADS"
+        fi
+
+        exit "$LINT_CODE"

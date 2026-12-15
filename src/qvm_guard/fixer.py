@@ -14,11 +14,14 @@ from .util import format_bytes
 
 @dataclass
 class FixResult:
-    output_dir: Path
+    output_dir: Path | None
     files: list[Path] = field(default_factory=list)
     diff_path: Path | None = None
+    diff_text: str = ""
+    patched_files: dict[str, str] = field(default_factory=dict)
     applied: list[str] = field(default_factory=list)
     remaining: list[Finding] = field(default_factory=list)
+    strategy: str = "isolate"
 
 
 def _safe_name(name: str) -> str:
@@ -231,11 +234,94 @@ def _apply_memory_fixes(system: HypervisorSystem, applied: list[str]) -> None:
         )
 
 
-def apply_fixes(system: HypervisorSystem) -> list[str]:
+def _apply_reprioritize_fixes(system: HypervisorSystem, applied: list[str]) -> None:
+    """Raise safety vCPUs strictly above best-effort vCPUs on shared pCPUs and assign APS partitions."""
+    pcpu_map: dict[int, list[tuple[VM, VCPU]]] = defaultdict(list)
+    for vm in system.vms:
+        for vcpu in vm.vcpus:
+            if not vcpu.pinned():
+                continue
+            for pcpu in vcpu.pcpus(system.host):
+                if 0 <= pcpu < system.host.pcpus:
+                    pcpu_map[pcpu].append((vm, vcpu))
+
+    criticality = system.host.criticality
+    for pcpu in sorted(pcpu_map):
+        entries = pcpu_map[pcpu]
+        if len(entries) < 2:
+            continue
+        safety = [(vm, v) for vm, v in entries if criticality.get(vm.name) == "safety"]
+        best = [(vm, v) for vm, v in entries if criticality.get(vm.name) != "safety"]
+        if not (safety and best):
+            continue
+        max_best = max((v.priority or 10) for _, v in best)
+        target_safety = min(63, max(20, max_best + 5))
+        for vm, vcpu in safety:
+            if vcpu.priority is None or vcpu.priority <= max_best:
+                old = vcpu.priority
+                vcpu.priority = target_safety
+                applied.append(
+                    f"Raised {vm.name}/{vcpu.label()} priority on pCPU {pcpu}: {old} -> {target_safety}."
+                )
+        for vm, vcpu in best:
+            if vcpu.priority is not None and vcpu.priority >= target_safety:
+                new_best = max(1, target_safety - 5)
+                old = vcpu.priority
+                vcpu.priority = new_best
+                applied.append(
+                    f"Lowered {vm.name}/{vcpu.label()} priority on pCPU {pcpu}: {old} -> {new_best}."
+                )
+    _apply_aps_fixes(system, applied)
+
+
+def _apply_aps_fixes(system: HypervisorSystem, applied: list[str]) -> None:
+    """Assign distinct APS partition names on shared safety/best-effort pCPUs."""
+    pcpu_map: dict[int, list[tuple[VM, VCPU]]] = defaultdict(list)
+    for vm in system.vms:
+        for vcpu in vm.vcpus:
+            if not vcpu.pinned():
+                continue
+            for pcpu in vcpu.pcpus(system.host):
+                if 0 <= pcpu < system.host.pcpus:
+                    pcpu_map[pcpu].append((vm, vcpu))
+
+    criticality = system.host.criticality
+    for pcpu in sorted(pcpu_map):
+        entries = pcpu_map[pcpu]
+        if len(entries) < 2:
+            continue
+        safety = [(vm, v) for vm, v in entries if criticality.get(vm.name) == "safety"]
+        best = [(vm, v) for vm, v in entries if criticality.get(vm.name) != "safety"]
+        if not (safety and best):
+            continue
+        for vm, vcpu in safety:
+            if not vcpu.partition or vcpu.partition in {b.partition for _, b in best}:
+                vcpu.partition = "safety_aps"
+                applied.append(
+                    f"Assigned {vm.name}/{vcpu.label()} on pCPU {pcpu} to APS partition 'safety_aps'."
+                )
+        for vm, vcpu in best:
+            if not vcpu.partition or vcpu.partition == "safety_aps":
+                vcpu.partition = "ivi_aps"
+                applied.append(
+                    f"Assigned {vm.name}/{vcpu.label()} on pCPU {pcpu} to APS partition 'ivi_aps'."
+                )
+
+
+def apply_fixes(system: HypervisorSystem, strategy: str = "isolate") -> list[str]:
+    if strategy not in {"isolate", "reprioritize", "aps"}:
+        raise ValueError(f"unknown fix strategy {strategy!r}; expected isolate, reprioritize, or aps")
     applied: list[str] = []
     findings = lint(system)
-    if any(finding.rule_id == "QVM004" for finding in findings):
-        _apply_vcpu_fixes(system, applied)
+    if strategy == "isolate":
+        if any(finding.rule_id == "QVM004" for finding in findings):
+            _apply_vcpu_fixes(system, applied)
+    elif strategy == "reprioritize":
+        if any(finding.rule_id in {"QVM004", "QVM030"} for finding in findings):
+            _apply_reprioritize_fixes(system, applied)
+    elif strategy == "aps":
+        if any(finding.rule_id in {"QVM004", "QVM030"} for finding in findings):
+            _apply_aps_fixes(system, applied)
     _apply_hostdev_fixes(system, applied)
     _apply_memory_fixes(system, applied)
     return applied
@@ -258,6 +344,7 @@ class _VcpuState:
     runmask: tuple[int, ...] | None
     priority: int | None
     policy: str | None
+    partition: str | None = None
 
 
 @dataclass
@@ -275,6 +362,7 @@ def _snapshot_vm(vm: VM) -> _VMState:
                 tuple(vcpu.runmask) if vcpu.runmask is not None else None,
                 vcpu.priority,
                 vcpu.policy,
+                vcpu.partition,
             )
             for vcpu in vm.vcpus
         },
@@ -320,11 +408,32 @@ def _length_replacement(line: str, region) -> str:
     )
 
 
+def _replace_sched_priority(line: str, new_priority: int) -> str:
+    code, marker, comment = line.partition("#")
+    suffix = marker + comment if marker else ""
+    if re.search(r"\bsched\s+\d+", code):
+        return re.sub(r"(\bsched\s+)\d+", rf"\g<1>{new_priority}", code, count=1) + suffix
+    return code.rstrip() + f" sched {new_priority}" + suffix
+
+
+def _replace_partition(line: str, new_partition: str) -> str:
+    code, marker, comment = line.partition("#")
+    suffix = marker + comment if marker else ""
+    if re.search(r"\bpartition\s+\S+", code):
+        return re.sub(r"(\bpartition\s+)\S+", rf"\g<1>{new_partition}", code, count=1) + suffix
+    return code.rstrip() + f" partition {new_partition}" + suffix
+
+
 def _compute_line_edits(vm: VM, state: _VMState, text: str) -> _LineEdits:
     edits = _LineEdits()
     lines = text.splitlines()
     if not lines:
         return edits
+
+    def get_line(number: int) -> str:
+        if number in edits.replace:
+            return edits.replace[number]
+        return lines[number - 1] if 1 <= number <= len(lines) else ""
 
     for vcpu in vm.vcpus:
         old = state.vcpus.get(id(vcpu))
@@ -335,45 +444,64 @@ def _compute_line_edits(vm: VM, state: _VMState, text: str) -> _LineEdits:
             tuple(vcpu.runmask) if vcpu.runmask is not None else None,
             vcpu.priority,
             vcpu.policy,
+            vcpu.partition,
         )
         if current == old:
             continue
-        desired = _affinity_line(vcpu)
-        if not desired:
-            continue
 
-        affinity_directives = [
-            directive
-            for directive in vcpu.directives
-            if directive.option in {"cluster", "runmask"}
-        ]
-        if affinity_directives:
-            directive = affinity_directives[-1]
-            line = lines[directive.line - 1] if directive.line <= len(lines) else ""
-            edits.replace[directive.line] = _replace_affinity(line, desired)
-            continue
+        # 1. Affinity edits (cluster / runmask)
+        if (current.clusters, current.runmask) != (old.clusters, old.runmask):
+            desired = _affinity_line(vcpu)
+            if desired:
+                affinity_directives = [
+                    directive
+                    for directive in vcpu.directives
+                    if directive.option in {"cluster", "runmask"}
+                ]
+                if affinity_directives:
+                    directive = affinity_directives[-1]
+                    edits.replace[directive.line] = _replace_affinity(get_line(directive.line), desired)
+                else:
+                    base = vcpu.directive
+                    if base is None:
+                        system_line = next(
+                            (directive.line for directive in vm.directives if directive.option == "system"),
+                            1,
+                        )
+                        edits.insert_after.setdefault(system_line, []).append("    " + desired)
+                    else:
+                        base_line = get_line(base.line)
+                        if base.args:
+                            edits.replace[base.line] = _replace_affinity(base_line, desired)
+                        else:
+                            indent = "    "
+                            for directive in vcpu.directives:
+                                if directive.line <= len(lines):
+                                    indent = _line_indent(lines[directive.line - 1])
+                                    break
+                            edits.insert_after.setdefault(base.line, []).append(indent + desired)
 
-        base = vcpu.directive
-        if base is None:
-            system_line = next(
-                (directive.line for directive in vm.directives if directive.option == "system"),
-                1,
-            )
-            edits.insert_after.setdefault(system_line, []).append("    " + desired)
-            continue
+        # 2. Priority edits (reprioritize strategy)
+        if current.priority != old.priority and current.priority is not None:
+            sched_directives = [d for d in vcpu.directives if d.option == "sched"]
+            if sched_directives:
+                d = sched_directives[-1]
+                edits.replace[d.line] = _replace_sched_priority(get_line(d.line), current.priority)
+            elif vcpu.directive is not None:
+                edits.replace[vcpu.directive.line] = _replace_sched_priority(
+                    get_line(vcpu.directive.line), current.priority
+                )
 
-        base_line = lines[base.line - 1] if base.line <= len(lines) else ""
-        if base.args:
-            # Shorthand `cpu <cluster>` is replaced with an explicit option so
-            # the original line stays intact apart from the affinity token.
-            edits.replace[base.line] = _replace_affinity(base_line, desired)
-        indent = "    "
-        for directive in vcpu.directives:
-            if directive.line <= len(lines):
-                indent = _line_indent(lines[directive.line - 1])
-                break
-        if not base.args:
-            edits.insert_after.setdefault(base.line, []).append(indent + desired)
+        # 3. APS partition edits (aps / reprioritize strategy)
+        if current.partition != old.partition and current.partition:
+            part_directives = [d for d in vcpu.directives if d.option == "partition"]
+            if part_directives:
+                d = part_directives[-1]
+                edits.replace[d.line] = _replace_partition(get_line(d.line), current.partition)
+            elif vcpu.directive is not None:
+                edits.replace[vcpu.directive.line] = _replace_partition(
+                    get_line(vcpu.directive.line), current.partition
+                )
 
     for region in vm.memory:
         if state.regions.get(id(region)) == region.length:
@@ -424,8 +552,107 @@ def _apply_line_edits(text: str, edits: _LineEdits) -> str:
     return "".join(output)
 
 
-def write_fixed(system: HypervisorSystem, output_dir: Path) -> FixResult:
-    output_dir.mkdir(parents=True, exist_ok=True)
+def _apply_ordering_and_apic_repairs(
+    vm: VM, text: str, system: HypervisorSystem, applied: list[str]
+) -> str:
+    """Repair QVM001 (system not first), QVM002 (load before ram), and QVM029 (x86 APIC split)."""
+    lines = text.splitlines(keepends=True)
+    if not lines:
+        return text
+
+    # QVM001: move `system` directive to the first non-comment line if present but not first.
+    if vm.has_system and not vm.system_first:
+        sys_idx = next(
+            (i for i, ln in enumerate(lines) if re.match(r"^\s*system\s+\S+", ln)),
+            None,
+        )
+        if sys_idx is not None:
+            sys_line = lines.pop(sys_idx)
+            insert_at = 0
+            while insert_at < len(lines) and (
+                not lines[insert_at].strip() or lines[insert_at].lstrip().startswith("#")
+            ):
+                insert_at += 1
+            lines.insert(insert_at, sys_line)
+            applied.append(f"Moved 'system {vm.name}' to the top of {vm.source.name} (QVM001).")
+
+    # QVM002: if load appears before any ram/rom line, move ram/rom lines above the first load.
+    first_load = next(
+        (i for i, ln in enumerate(lines) if re.match(r"^\s*(?:load|initrd)\b", ln)),
+        None,
+    )
+    first_mem = next(
+        (i for i, ln in enumerate(lines) if re.match(r"^\s*(?:ram|rom)\b", ln)),
+        None,
+    )
+    if first_load is not None and first_mem is not None and first_load < first_mem:
+        mem_indices = [i for i, ln in enumerate(lines) if re.match(r"^\s*(?:ram|rom)\b", ln)]
+        mem_lines = [lines[i] for i in mem_indices]
+        for i in reversed(mem_indices):
+            lines.pop(i)
+        new_load = next(
+            (i for i, ln in enumerate(lines) if re.match(r"^\s*(?:load|initrd)\b", ln)),
+            0,
+        )
+        for offset, mline in enumerate(mem_lines):
+            lines.insert(new_load + offset, mline)
+        applied.append(f"Moved ram/rom declarations above load in {vm.source.name} (QVM002).")
+
+    # QVM029: on x86_64, split a RAM line that overlaps the x86 LAPIC/IOAPIC hole (0xf8000000..0xffffffff).
+    if system.host.arch == "x86_64":
+        new_lines: list[str] = []
+        for ln in lines:
+            match = re.match(r"^(\s*)ram\s+(\S+)\s*,\s*(\S+)(.*)$", ln.rstrip("\r\n"))
+            ending = "\r\n" if ln.endswith("\r\n") else ("\n" if ln.endswith("\n") else "")
+            if match:
+                from .util import parse_address, parse_length
+
+                try:
+                    start = parse_address(match.group(2))
+                    length = parse_length(match.group(3))
+                except ValueError:
+                    new_lines.append(ln)
+                    continue
+                end = start + length
+                hole_start = 0xC0000000
+                high_start = 0x100000000
+                if start < high_start and end > 0xF8000000:
+                    indent = match.group(1)
+                    if start < hole_start:
+                        low_len = hole_start - start
+                        high_len = length - low_len
+                        new_lines.append(
+                            f"{indent}ram 0x{start:x},{_format_qnx_length(low_len)}{ending}"
+                        )
+                        if high_len > 0:
+                            new_lines.append(
+                                f"{indent}ram 0x{high_start:x},{_format_qnx_length(high_len)}{ending}"
+                            )
+                    else:
+                        new_lines.append(
+                            f"{indent}ram 0x{high_start:x},{_format_qnx_length(length)}{ending}"
+                        )
+                    applied.append(
+                        f"Relocated x86_64 RAM in {vm.name} clear of the IOAPIC/LAPIC hole (QVM029)."
+                    )
+                    continue
+            new_lines.append(ln)
+        lines = new_lines
+
+    return "".join(lines)
+
+
+def write_fixed(
+    system: HypervisorSystem,
+    output_dir: Path | None,
+    *,
+    strategy: str = "isolate",
+    dry_run: bool = False,
+) -> FixResult:
+    import tempfile
+
+    if not dry_run and output_dir is not None:
+        output_dir.mkdir(parents=True, exist_ok=True)
 
     originals: dict[Path, str] = {}
     states: dict[int, _VMState] = {}
@@ -437,54 +664,71 @@ def write_fixed(system: HypervisorSystem, output_dir: Path) -> FixResult:
                 originals[vm.source] = ""
         states[id(vm)] = _snapshot_vm(vm)
 
-    applied = apply_fixes(system)
+    applied = apply_fixes(system, strategy=strategy)
 
-    result = FixResult(output_dir=output_dir, applied=applied)
+    result = FixResult(output_dir=output_dir, applied=applied, strategy=strategy)
     diff_chunks: list[str] = []
 
     by_source: dict[Path, list[VM]] = defaultdict(list)
     for vm in system.vms:
         by_source[vm.source].append(vm)
 
-    for source, vms in sorted(by_source.items(), key=lambda item: str(item[0])):
-        original = originals.get(source, "")
-        edits = _LineEdits()
-        for vm in vms:
-            _merge_line_edits(edits, _compute_line_edits(vm, states[id(vm)], original))
-        patched = _apply_line_edits(original, edits) if edits.replace or edits.insert_after else original
+    temp_ctx = tempfile.TemporaryDirectory() if dry_run or output_dir is None else None
+    eval_dir = Path(temp_ctx.name) if temp_ctx is not None else output_dir
+    assert eval_dir is not None
 
-        if len(vms) == 1:
-            filename = f"{_safe_name(vms[0].name)}.qvmconf"
-        else:
-            filename = source.name
-        output_path = output_dir / filename
-        output_path.write_text(patched, encoding="utf-8")
-        result.files.append(output_path)
+    try:
+        for source, vms in sorted(by_source.items(), key=lambda item: str(item[0])):
+            original = originals.get(source, "")
+            edits = _LineEdits()
+            for vm in vms:
+                _merge_line_edits(edits, _compute_line_edits(vm, states[id(vm)], original))
+            patched = _apply_line_edits(original, edits) if edits.replace or edits.insert_after else original
+            for vm in vms:
+                patched = _apply_ordering_and_apic_repairs(vm, patched, system, applied)
 
-        diff = difflib.unified_diff(
-            original.splitlines(),
-            patched.splitlines(),
-            fromfile=str(source),
-            tofile=str(output_path),
-            lineterm="",
-        )
-        chunk = "\n".join(diff)
-        if chunk:
-            diff_chunks.append(chunk)
+            if len(vms) == 1:
+                filename = f"{_safe_name(vms[0].name)}.qvmconf"
+            else:
+                filename = source.name
+            output_path = eval_dir / filename
+            output_path.write_text(patched, encoding="utf-8")
+            result.patched_files[source.name] = patched
+            if not dry_run and output_dir is not None:
+                result.files.append(output_path)
 
-    diff_path = output_dir / "diff.patch"
-    diff_path.write_text("\n\n".join(diff_chunks) + ("\n" if diff_chunks else ""), encoding="utf-8")
-    result.diff_path = diff_path
-    result.remaining = lint(build_system(result.files, system.host, system.root))
+            diff = difflib.unified_diff(
+                original.splitlines(),
+                patched.splitlines(),
+                fromfile=str(source),
+                tofile=str((output_dir / filename) if output_dir else Path("fixed") / filename),
+                lineterm="",
+            )
+            chunk = "\n".join(diff)
+            if chunk:
+                diff_chunks.append(chunk)
 
-    (output_dir / "fixes.json").write_text(
-        json.dumps(
-            {
-                "applied": applied,
-                "remaining": [finding.to_dict() for finding in result.remaining],
-            },
-            indent=2,
-        ),
-        encoding="utf-8",
-    )
+        result.diff_text = "\n\n".join(diff_chunks) + ("\n" if diff_chunks else "")
+        eval_files = [eval_dir / (f"{_safe_name(vms[0].name)}.qvmconf" if len(vms) == 1 else source.name) for source, vms in sorted(by_source.items(), key=lambda item: str(item[0]))]
+        result.remaining = lint(build_system(eval_files, system.host, system.root))
+
+        if not dry_run and output_dir is not None:
+            diff_path = output_dir / "diff.patch"
+            diff_path.write_text(result.diff_text, encoding="utf-8")
+            result.diff_path = diff_path
+            (output_dir / "fixes.json").write_text(
+                json.dumps(
+                    {
+                        "strategy": strategy,
+                        "applied": applied,
+                        "remaining": [finding.to_dict() for finding in result.remaining],
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+    finally:
+        if temp_ctx is not None:
+            temp_ctx.cleanup()
+
     return result
