@@ -44,6 +44,23 @@ class DocsAndNotebookAuditTests(unittest.TestCase):
             for output in cell["outputs"]:
                 self.assertNotEqual(output.get("output_type"), "error", f"code cell {index} error output")
 
+        # Colab clones into a relative "qvm-guard" directory; the bootstrap
+        # must resolve it BEFORE chdir/sys.path or Python cells fail with
+        # ModuleNotFoundError in a fresh Colab runtime.
+        bootstrap = "".join(code_cells[0].get("source", []))
+        self.assertIn("os.chdir(repo)", bootstrap)
+        before_chdir = bootstrap[: bootstrap.index("os.chdir(repo)")]
+        self.assertGreaterEqual(before_chdir.count(".resolve()"), 3)
+        self.assertNotIn('repo = pathlib.Path("qvm-guard")', bootstrap)
+        self.assertIn('src_dir = str(repo / "src")', bootstrap)
+        self.assertIn('sys.path.insert(0, src_dir)', bootstrap)
+        markdown = "\n".join(
+            "".join(cell.get("source", []))
+            for cell in notebook["cells"]
+            if cell["cell_type"] == "markdown"
+        )
+        self.assertNotIn("](../qnx/", markdown)
+
 
 if __name__ == "__main__":
     unittest.main()
